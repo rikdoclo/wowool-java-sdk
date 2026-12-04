@@ -14,6 +14,19 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  MAVEN_CI_OPTS: >-
+    -B
+    --settings .github/ci-settings.xml
+    -Daether.transport.http.retryHandler.count=5
+    -Daether.transport.http.retryHandler.interval=2000
+    -Daether.transport.http.retryHandler.intervalMax=30000
+    -Daether.transport.http.retryHandler.serviceUnavailable=429,500,502,503,504
+    -Daether.connector.http.retryHandler.count=5
+    -Daether.connector.http.retryHandler.serviceUnavailable=429,500,502,503,504
+    -Dmaven.wagon.http.retryHandler.count=5
+    -Dhttp.keepAlive=false
+
 jobs:
   build:
     name: Build & Test (Java ${{ matrix.java-version }} on ${{ matrix.os }})
@@ -26,7 +39,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Set up JDK ${{ matrix.java-version }}
         uses: actions/setup-java@v5
@@ -35,10 +48,23 @@ jobs:
           distribution: 'temurin'
           cache: 'maven'
 
+      - name: Purge stale Maven cache failure markers
+        run: |
+          if [ -d "$HOME/.m2/repository" ]; then
+            find "$HOME/.m2/repository" \( -name "*.lastUpdated" -o -name "*.part" \) -delete
+          fi
+
       - name: Build and Test with Maven
-        run: mvn -B clean verify --file pom.xml -Dmaven.wagon.http.retryHandler.count=3 -Daether.connector.http.retryHandler.count=3 -Dhttp.keepAlive=false
+        run: mvn $MAVEN_CI_OPTS clean verify --file pom.xml
         env:
           WOWOOL_SDK_KEY: ${{ secrets.WOWOOL_SDK_KEY }}
 
       - name: Generate Javadoc
-        run: mvn -B javadoc:javadoc --file pom.xml
+        run: mvn $MAVEN_CI_OPTS javadoc:javadoc --file pom.xml
+
+      - name: Clean Maven cache failure markers
+        if: always()
+        run: |
+          if [ -d "$HOME/.m2/repository" ]; then
+            find "$HOME/.m2/repository" \( -name "*.lastUpdated" -o -name "*.part" \) -delete
+          fi
