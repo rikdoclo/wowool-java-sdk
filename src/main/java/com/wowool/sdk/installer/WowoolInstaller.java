@@ -335,6 +335,9 @@ public final class WowoolInstaller {
         String wheelUrl = resolveWheelUrl(new PackageSpec("wowool-sdk-cpp", null), platformMatcher);
         log("Downloading native binary package from: " + wheelUrl);
 
+        Path normalizedLibDir = libDir.toAbsolutePath().normalize();
+        Path normalizedBinDir = binDir.toAbsolutePath().normalize();
+
         try (InputStream in = openHttpStream(wheelUrl);
                 BufferedInputStream bin = new BufferedInputStream(in);
                 ZipInputStream zis = new ZipInputStream(bin)) {
@@ -358,11 +361,19 @@ public final class WowoolInstaller {
                 // Shared libraries (*.dylib, *.so, *.so.*)
                 if (fn.contains(".dylib") || fn.contains(".so") || fn.endsWith(".dll")) {
                     Path dest = libDir.resolve(fn);
-                    Files.copy(zis, dest, StandardCopyOption.REPLACE_EXISTING);
+                    Path normalizedDest = dest.toAbsolutePath().normalize();
+                    if (!normalizedDest.startsWith(normalizedLibDir)) {
+                        continue;
+                    }
+                    Files.copy(zis, normalizedDest, StandardCopyOption.REPLACE_EXISTING);
                 } else if (fn.matches("(afst|woc|wow)\\+\\+(\\.exe)?")) {
                     Path dest = binDir.resolve(fn);
-                    Files.copy(zis, dest, StandardCopyOption.REPLACE_EXISTING);
-                    makeExecutableSafe(dest);
+                    Path normalizedDest = dest.toAbsolutePath().normalize();
+                    if (!normalizedDest.startsWith(normalizedBinDir)) {
+                        continue;
+                    }
+                    Files.copy(zis, normalizedDest, StandardCopyOption.REPLACE_EXISTING);
+                    makeExecutableSafe(normalizedDest);
                 }
             }
         }
