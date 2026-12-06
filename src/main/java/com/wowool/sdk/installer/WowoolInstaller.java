@@ -345,7 +345,11 @@ public final class WowoolInstaller {
                     continue;
                 }
                 String name = entry.getName();
-                Path fileName = Path.of(name).getFileName();
+                Path entryPath = Path.of(name).normalize();
+                if (entryPath.isAbsolute() || entryPath.startsWith("..")) {
+                    continue;
+                }
+                Path fileName = entryPath.getFileName();
                 if (fileName == null) {
                     continue;
                 }
