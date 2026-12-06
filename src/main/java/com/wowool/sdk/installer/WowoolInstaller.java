@@ -391,6 +391,7 @@ public final class WowoolInstaller {
 
     private void extractModelWheel(String wheelUrl, Path lxwareRoot) throws IOException, InterruptedException {
         log("Extracting models from: " + wheelUrl);
+        Path normalizedRoot = lxwareRoot.toAbsolutePath().normalize();
         try (InputStream in = openHttpStream(wheelUrl);
                 BufferedInputStream bin = new BufferedInputStream(in);
                 ZipInputStream zis = new ZipInputStream(bin)) {
@@ -406,8 +407,14 @@ public final class WowoolInstaller {
                 }
 
                 String relativePath = name.substring("wowool/lxware/".length());
-                Path dest = lxwareRoot.resolve(relativePath);
-                Files.createDirectories(dest.getParent());
+                Path dest = normalizedRoot.resolve(relativePath).normalize();
+                if (!dest.startsWith(normalizedRoot)) {
+                    throw new WowoolException("Blocked zip entry outside target directory: " + name);
+                }
+                Path parent = dest.getParent();
+                if (parent != null) {
+                    Files.createDirectories(parent);
+                }
                 Files.copy(zis, dest, StandardCopyOption.REPLACE_EXISTING);
             }
         }
