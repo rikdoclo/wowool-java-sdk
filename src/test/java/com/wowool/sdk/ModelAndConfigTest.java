@@ -47,6 +47,8 @@ class ModelAndConfigTest {
                 .wowoolRoot(mockRoot).build();
 
         assertEquals("secret-test-key", config.licenseKey());
+        assertFalse(config.toString().contains(config.licenseKey()));
+        assertTrue(config.toString().contains("licenseKey=[REDACTED]"));
         assertEquals(mockDylib, config.dylibDir());
         assertEquals(mockRoot, config.wowoolRoot());
     }

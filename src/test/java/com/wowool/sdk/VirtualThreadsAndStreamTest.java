@@ -22,12 +22,19 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class VirtualThreadsAndStreamTest {
@@ -46,6 +53,45 @@ class VirtualThreadsAndStreamTest {
     static void tearDown() {
         if (engine != null) {
             engine.close();
+        }
+    }
+
+    @Test
+    void rejectsDuplicateAndForeignReturns() {
+        assumeTrue(engine != null, "Requires a licensed native engine");
+        try (var pool = engine.pool("dutch", 2); var foreign = engine.pipeline("dutch")) {
+            var a = pool.acquire();
+            var b = pool.acquire();
+            pool.release(a);
+            assertThrows(IllegalArgumentException.class, () -> pool.release(a));
+            assertThrows(IllegalArgumentException.class, () -> pool.release(foreign));
+            assertSame(a, pool.acquire(Duration.ZERO));
+            assertThrows(WowoolException.class, () -> pool.acquire(Duration.ZERO));
+            pool.release(a);
+            pool.release(b);
+            assertEquals(2, pool.availableCount());
+        }
+    }
+
+    @Test
+    void shutdownWakesWaitersAndDefersClosingActivePipeline() throws Exception {
+        assumeTrue(engine != null, "Requires a licensed native engine");
+        try (var pool = engine.pool("dutch", 1)) {
+            var active = pool.acquire();
+            var waiter = new java.util.concurrent.FutureTask<WowoolPipeline>(() -> pool.acquire());
+            Thread thread = Thread.startVirtualThread(waiter);
+            long start = System.nanoTime();
+            while (thread.getState() != Thread.State.TIMED_WAITING && System.nanoTime() - start < 2_000_000_000L) {
+                Thread.sleep(1);
+            }
+            assertEquals(Thread.State.TIMED_WAITING, thread.getState());
+            pool.close();
+            var failure = assertThrows(ExecutionException.class, () -> waiter.get(2, TimeUnit.SECONDS));
+            assertInstanceOf(IllegalStateException.class, failure.getCause());
+            assertEquals("Test.", active.analyze("Test.").text());
+            pool.release(active);
+            assertThrows(IllegalStateException.class, () -> active.analyze("Test."));
+            assertEquals(0, pool.availableCount());
         }
     }
 

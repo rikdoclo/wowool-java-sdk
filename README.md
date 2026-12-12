@@ -52,13 +52,15 @@ This SDK connects directly to the underlying C++ runtime (`libwowool.3.3.2.dylib
 
 ### 1. Add Dependency to Your Project
 
-Add the dependency to your project's `pom.xml` (or build tool):
+See the [changelog](CHANGELOG.md) and [upgrade and rollback guide](docs/RELEASES.md).
+To build from source, check out the matching tag and run `./mvnw install` with JDK 22+.
+Use the following dependency in your project's `pom.xml`.
 
 ```xml
 <dependency>
     <groupId>com.wowool</groupId>
     <artifactId>wowool-sdk-java</artifactId>
-    <version>2.1.0</version>
+    <version>2.1.1</version>
 </dependency>
 ```
 
@@ -72,7 +74,7 @@ The SDK provides automated on-demand provisioning for developer workstations:
 To manually pre-download or install specific language models:
 ```bash
 # Using Java:
-java -cp wowool-sdk-java-2.1.0.jar com.wowool.sdk.installer.WowoolInstaller --languages=dutch
+java -cp wowool-sdk-java-2.1.1.jar com.wowool.sdk.installer.WowoolInstaller --languages=dutch
 
 # Or using the standalone shell script:
 ./scripts/install-wowool.sh --target=$HOME/.wowool --languages=dutch
@@ -100,10 +102,9 @@ ENTRYPOINT ["java", "--enable-native-access=ALL-UNNAMED", "-jar", "/app/my-servi
 
 ### 4. Commercial License Key Configuration
 
-Set your commercial Wowool SDK key via any standard mechanism:
-1. Environment Variable: `export WOWOOL_SDK_KEY="your-license-key"` (or Kubernetes Secret)
-2. Java System Property: `-Dwowool.license.key="your-license-key"`
-3. User Configuration: `~/.config/wowool/WOWOOL_SDK_KEY`
+A nonblank builder key takes precedence. Automatic discovery checks the Java property `wowool.license.key`, the environment variable `WOWOOL_SDK_KEY`, then `~/.config/wowool/WOWOOL_SDK_KEY`. Use a secret manager or an owner-readable file. Keep keys out of source, command history and process arguments.
+
+Since 2.1.1, `WowoolConfig.toString()` redacts the key. The accessor and serializers that read record components can still expose it.
 
 ---
 
@@ -187,7 +188,9 @@ try (WowoolEngine engine = WowoolEngine.create();
 
 ### 3. Type-Safe Fluent Rule DSL (`com.wowool.sdk.rule`)
 
-Compile expressive, structured rules directly into binary `.dom` domains without string concatenation:
+Use [RuleAttributes.java](docs/examples/RuleAttributes.java) to compile a Dutch rule and read its attributes back from a match. See the [attribute syntax and migration notes](docs/DEVELOPER_GUIDE.md#yield-attributes) before recompiling existing domains.
+
+The following example combines concepts from an English entity domain.
 
 ```java
 import com.wowool.sdk.WowoolEngine;
@@ -234,7 +237,7 @@ try (WowoolEngine engine = WowoolEngine.create()) {
 
 ![Wowool Java SDK Loom Concurrency Architecture](docs/images/wowool-java-sdk-loom-concurrency.png)
 
-High-throughput, unpinned Virtual Thread batch and stream analysis across pooled pipelines:
+Prefer `withPipeline` for scoped access. Always finish asynchronous work before closing the pool and its engine. See [pool ownership and shutdown](docs/DEVELOPER_GUIDE.md#pool-ownership-and-shutdown).
 
 ```java
 import com.wowool.sdk.WowoolEngine;
@@ -247,7 +250,7 @@ import java.util.stream.Stream;
 try (WowoolEngine engine = WowoolEngine.create();
      WowoolPipelinePool pool = engine.pool("dutch", 8, "entity")) {
 
-    // 1. Concurrent batch analysis with unpinned Virtual Threads
+    // 1. Concurrent batch analysis with virtual threads
     List<String> batch = List.of(
         "Jan Janssen woont in Amsterdam.",
         "Willem-Alexander bezoekt Rotterdam."
@@ -260,10 +263,10 @@ try (WowoolEngine engine = WowoolEngine.create();
         System.out.printf("Tokens: %d, Entities: %d%n", doc.tokenCount(), doc.entityCount())
     );
 
-    // 3. Asynchronous non-blocking analysis
+    // 3. Wait for the asynchronous callback before leaving the resource scope
     pool.analyzeAsync("Jan bezoekt Utrecht.").thenAccept(doc ->
         System.out.println("Async entities: " + doc.entityCount())
-    );
+    ).join();
 }
 ```
 
@@ -328,7 +331,7 @@ cp /path/to/libwowool.* ~/.wowool/lib/
 cp -r /path/to/models/* ~/.wowool/models/lxware/wowool/
 
 # 3. Store license key
-echo "YOUR_COMMERCIAL_SDK_KEY" > ~/.config/wowool/WOWOOL_SDK_KEY
+install -m 600 /path/to/secure/keyfile ~/.config/wowool/WOWOOL_SDK_KEY
 ```
 
 For complete OS-specific guides (including Ubuntu/Debian ICU dependencies, RHEL/Fedora, Windows WSL2, and zero-config `./native` team repository layouts), see the [Developer Guide](docs/DEVELOPER_GUIDE.md#6-resilient-multi-platform-discovery--diagnostics).

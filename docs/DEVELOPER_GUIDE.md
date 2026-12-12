@@ -1,7 +1,7 @@
 # Wowool Java SDK — Developer Guide & Technical Reference
 
 **Author:** Rik Doclo  
-**Version:** 2.0.0  
+**Version:** 2.1.1
 **Repository:** [https://github.com/rikdoclo/wowool-java-sdk](https://github.com/rikdoclo/wowool-java-sdk)  
 **Java Compatibility:** Java 22+ (including Java 25 LTS)  
 **Associated Academic Paper:** [https://doi.org/10.5281/zenodo.23441610](https://doi.org/10.5281/zenodo.23441610)
@@ -33,7 +33,7 @@
    - [DomainCompiler: Compiling Rules on the Fly](#domaincompiler-compiling-rules-on-the-fly)
 4. [Type-Safe Fluent Rule DSL (`com.wowool.sdk.rule`)](#4-type-safe-fluent-rule-dsl-comwowoolsdkrule)
 5. [Concurrency: Project Loom Virtual Threads & Streams](#5-concurrency-project-loom-virtual-threads--streams)
-   - [Unpinned Virtual Thread Architecture](#unpinned-virtual-thread-architecture)
+   - [Pool ownership and shutdown](#pool-ownership-and-shutdown)
    - [Batch Processing & Stream Pipelines](#batch-processing--stream-pipelines)
    - [Pipeline Pooling for Microservices](#pipeline-pooling-for-microservices)
 6. [Resilient Multi-Platform Discovery & Diagnostics](#6-resilient-multi-platform-discovery--diagnostics)
@@ -313,6 +313,22 @@ Wowool Java SDK v2.0 introduces a compile-time checked, fluent rule builder that
 | `Patterns.optional(pat)` | `(pat)?` | Matches pattern optionally |
 | `Sequence.of(...)` | `pat1 pat2` | Sequences pattern elements in order |
 
+### Yield attributes
+
+Since 2.1.1, the builder copies the supplied map. Attribute names are sorted in natural string order so equivalent maps produce identical DSL. Use trusted rule definitions. Rule source and `WowoolRule.toString()` include attribute values.
+
+```java
+var rule = WowoolRule.unnamed().matching("werkt", "bij")
+    .yields("Work", java.util.Map.of("source", "test", "code", "A1"));
+// rule: { "werkt" "bij" } = Work@(code="A1", source="test");
+```
+
+- Use names matching `[A-Za-z][A-Za-z0-9_]*`. A null key fails during construction.
+- Values must be nonempty strings without ISO control characters or a trailing backslash. Pass quotes as ordinary characters. The serializer escapes quotes and preserves internal backslashes. Unsupported names or values raise `IllegalArgumentException` during serialization.
+- A null or empty map emits the original rule without an attribute block. Existing compiled domains retain their original behavior. Recompile to include attributes and keep the previous domain for rollback.
+
+[RuleAttributes.java](examples/RuleAttributes.java) demonstrates compilation, a positive match and a negative control.
+
 ### Fluent Builder & Compilation Workflow
 
 ```java
@@ -366,14 +382,15 @@ compiler.compileRules(set, targetDom, "english");
 
 ## 5. Concurrency: Project Loom Virtual Threads & Streams
 
-### Unpinned Virtual Thread Architecture & Lock Strategy
+### Pool ownership and shutdown
 
-In Java 21+, **Project Loom Virtual Threads** multiplex high-concurrency tasks over a small pool of platform carrier threads (`ForkJoinPool`). However, a critical architectural challenge arises with traditional monitor locks:
-- **The Pinning Problem:** When a virtual thread enters a `synchronized` block (`monitorenter`), the JVM **pins** the virtual thread to its underlying OS carrier thread. If a native Panama C-ABI downcall or off-heap operation occurs inside a synchronized region, the carrier thread cannot yield. Under high concurrency (e.g. thousands of concurrent requests), this causes carrier thread starvation.
-- **The v2.0 Architectural Solution:**
-  1. `WowoolPipeline` replaces monitor synchronization with `java.util.concurrent.locks.ReentrantLock`. Unlike monitor locks, `ReentrantLock` cooperates with the Loom scheduler: threads waiting for a pipeline release their carrier thread back to the pool.
-  2. `WowoolPipelinePool` manages pipeline instances via an unpinned `ArrayBlockingQueue` lease model. Worker tasks spawned via `Executors.newVirtualThreadPerTaskExecutor()` acquire and return pipeline instances cleanly.
-  3. This guarantees that applications can submit tens of thousands of concurrent document analysis tasks with zero thread pinning and optimal multi-core throughput.
+The pool uses a lock and a condition to coordinate virtual threads waiting for a pipeline. The capacity limits concurrent loans. Native calls still occupy a carrier while they execute.
+
+Prefer `pool.withPipeline(p -> p.analyze(text))`. The pool releases the loan even when the callback throws. Do not retain, close or release the pipeline yourself inside the callback.
+
+When using `acquire()` directly, call `release(pipeline)` exactly once in a `finally` block. Since 2.1.1, returning a foreign or currently idle instance throws `IllegalArgumentException`. A stale reference is indistinguishable from a new loan of the same instance. Discard it immediately after release.
+
+Stop submissions, finish all futures and streams, close the pool, then close the engine. If shutdown starts early, waiting acquisitions fail with `IllegalStateException`. Closing the pool releases idle pipelines immediately. Outstanding loans are closed on return. Keep the engine alive until all borrowers have returned.
 
 ![Wowool Java SDK Loom Concurrency Architecture](images/wowool-java-sdk-loom-concurrency.png)
 
@@ -398,15 +415,14 @@ try (WowoolEngine engine = WowoolEngine.create();
     List<WowoolDocument> docs = pool.analyzeBatch(texts);
 
     // 2. First-class Stream Processing:
-    Stream<String> inputLines = Files.lines(Path.of("incoming_documents.txt"));
-    pool.analyzeStream(inputLines).forEach(doc -> {
-        System.out.println("Analyzed document entities: " + doc.entityCount());
-    });
+    try (var lines = java.nio.file.Files.lines(java.nio.file.Path.of("incoming_documents.txt"))) {
+        pool.analyzeStream(lines).forEach(doc -> System.out.println(doc.entityCount()));
+    }
 
     // 3. Asynchronous Non-Blocking Execution:
     pool.analyzeAsync("Document text...").thenAccept(doc -> {
         System.out.println("Async processing complete: " + doc.sentenceCount());
-    });
+    }).join();
 }
 ```
 
@@ -472,8 +488,7 @@ cp /path/to/extracted/libicu*.dylib ~/.wowool/lib/
 cp -r /path/to/extracted/models/* ~/.wowool/models/lxware/wowool/
 
 # 4. Save your commercial license key
-echo "YOUR_COMMERCIAL_SDK_KEY" > ~/.config/wowool/WOWOOL_SDK_KEY
-chmod 600 ~/.config/wowool/WOWOOL_SDK_KEY
+install -m 600 /path/to/secure/keyfile ~/.config/wowool/WOWOOL_SDK_KEY
 ```
 
 ##### B. System-Wide Setup (`/opt/wowool`) — Standalone Servers
@@ -481,7 +496,7 @@ chmod 600 ~/.config/wowool/WOWOOL_SDK_KEY
 sudo mkdir -p /opt/wowool/lib /opt/wowool/models/lxware/wowool /etc/wowool
 sudo cp /path/to/libwowool*.dylib /opt/wowool/lib/
 sudo cp -r /path/to/models/* /opt/wowool/models/lxware/wowool/
-sudo echo "YOUR_COMMERCIAL_SDK_KEY" | sudo tee /etc/wowool/WOWOOL_SDK_KEY
+# Inject WOWOOL_SDK_KEY into the service environment through your secret manager.
 ```
 
 ---
@@ -511,8 +526,7 @@ The Wowool C++ runtime links against ICU for Unicode tokenization and normalizat
   cp -r /path/to/extracted/models/* ~/.wowool/models/lxware/wowool/
 
   # Store license key
-  echo "YOUR_COMMERCIAL_SDK_KEY" > ~/.config/wowool/WOWOOL_SDK_KEY
-  chmod 600 ~/.config/wowool/WOWOOL_SDK_KEY
+  install -m 600 /path/to/secure/keyfile ~/.config/wowool/WOWOOL_SDK_KEY
   ```
 
 - **Enterprise System-Wide Setup (`/opt/wowool`):**
@@ -759,7 +773,7 @@ podman run --rm -it \
   -v /opt/wowool/lib:/opt/wowool/lib:ro \
   -e WOWOOL_ROOT=/opt/wowool/models \
   -e WOWOOL_DYLIB_DIR=/opt/wowool/lib \
-  -e WOWOOL_SDK_KEY="your_license_key" \
+  -e WOWOOL_SDK_KEY \
   registry.example.com/wowool-service:2.0.0
 ```
 

@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [2.1.1] - 2026-12-13
+
+[Compare v2.1.0 with v2.1.1](https://github.com/rikdoclo/wowool-java-sdk/compare/v2.1.0...v2.1.1) · [Upgrade and rollback](docs/RELEASES.md)
+
+### Security
+
+- `WowoolConfig.toString()` redacts the license key. The explicit accessor still returns it. Check existing logs for exposure and rotate any exposed key.
+- Includes the installer archive path checks merged in #19, #20 and #21 since v2.1.0.
+
+### Fixed
+
+- `WowoolRule` copies yield attributes. Mutating the input map can no longer change a rule's hash or generated source.
+- `toDsl()`, `compileRule` and rule sets now include string attributes in deterministic order. Rules without attributes keep their previous syntax.
+- `WowoolPipelinePool.release` rejects foreign and already idle instances. Closing a pool wakes waiting callers and defers disposal of active pipelines until return.
+- Includes earlier fixes for Windows library discovery and Linux AArch64 support from #15.
+
+### Changed
+
+- Includes the Jackson Databind 2.23.0, ArchUnit 1.5.1 and Spotless 3.12.0 updates and Maven CI retry changes merged since v2.1.0.
+
+### Upgrade notes
+
+Review previously ignored [yield attributes](docs/DEVELOPER_GUIDE.md#yield-attributes) before recompiling. Invalid values can now fail serialization. Treat generated rule text as sensitive if it contains private data. Follow the [pool ownership contract](docs/DEVELOPER_GUIDE.md#pool-ownership-and-shutdown) when shutting down services.
+
+---
+
 ## [2.1.0] - 2026-10-20
 
 ### Overview

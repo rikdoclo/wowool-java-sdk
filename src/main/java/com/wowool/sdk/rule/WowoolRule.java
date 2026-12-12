@@ -20,6 +20,9 @@ import java.util.Collections;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.StringJoiner;
+import java.util.TreeMap;
+import java.util.regex.Pattern;
 
 /**
  * Type-safe, compile-time checked representation of a Wowool extraction rule.
@@ -35,6 +38,8 @@ import java.util.Optional;
  */
 public final class WowoolRule {
 
+    private static final Pattern ATTRIBUTE_NAME = Pattern.compile("[A-Za-z][A-Za-z0-9_]*");
+
     private final String name;
     private final RulePattern pattern;
     private final String targetConcept;
@@ -47,7 +52,9 @@ public final class WowoolRule {
         if (targetConcept.isBlank()) {
             throw new IllegalArgumentException("targetConcept must not be blank.");
         }
-        this.attributes = (attributes == null) ? Collections.emptyMap() : Collections.unmodifiableMap(attributes);
+        this.attributes = (attributes == null)
+                ? Collections.emptyMap()
+                : Collections.unmodifiableMap(new TreeMap<>(attributes));
     }
 
     /**
@@ -112,7 +119,7 @@ public final class WowoolRule {
     }
 
     /**
-     * Returns optional yield attributes.
+     * Returns the immutable snapshot of yield attributes in name order.
      */
     public Map<String, String> attributes() {
         return attributes;
@@ -121,6 +128,8 @@ public final class WowoolRule {
     /**
      * Serializes this rule into the Wowool rule DSL syntax.
      *
+     * @throws IllegalArgumentException
+     *             if an attribute cannot be represented safely
      * @return DSL source code for this rule
      */
     public String toDsl() {
@@ -128,8 +137,24 @@ public final class WowoolRule {
         if (name != null && !name.isBlank()) {
             sb.append("// Rule: ").append(name.trim()).append("\n");
         }
-        sb.append("rule: { ").append(pattern.toDsl()).append(" } = ").append(targetConcept).append(";");
-        return sb.toString();
+        sb.append("rule: { ").append(pattern.toDsl()).append(" } = ").append(targetConcept);
+        if (!attributes.isEmpty()) {
+            StringJoiner fields = new StringJoiner(", ", "@(", ")");
+            attributes.forEach((key, value) -> {
+                if (!ATTRIBUTE_NAME.matcher(key).matches()) {
+                    throw new IllegalArgumentException("Invalid yield attribute name: " + key);
+                }
+                // The native compiler preserves literal backslashes. A final one escapes the
+                // closing quote.
+                if (value == null || value.isEmpty() || value.endsWith("\\")
+                        || value.chars().anyMatch(Character::isISOControl)) {
+                    throw new IllegalArgumentException("Unsupported yield attribute value for " + key);
+                }
+                fields.add(key + "=\"" + value.replace("\"", "\\\"") + "\"");
+            });
+            sb.append(fields);
+        }
+        return sb.append(';').toString();
     }
 
     @Override
@@ -231,7 +256,9 @@ public final class WowoolRule {
          * @param concept
          *            Target concept URI
          * @param attributes
-         *            Map of yield attributes
+         *            Snapshot of string attributes, or null for none. Names must match
+         *            {@code [A-Za-z][A-Za-z0-9_]*}. Values must be nonempty, free of
+         *            control characters and must not end with a backslash.
          * @return Fully constructed {@link WowoolRule}
          */
         public WowoolRule yields(String concept, Map<String, String> attributes) {

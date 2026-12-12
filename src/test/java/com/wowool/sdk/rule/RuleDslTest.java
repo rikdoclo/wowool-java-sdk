@@ -29,10 +29,14 @@ import org.junit.jupiter.api.Test;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HashMap;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 class RuleDslTest {
 
@@ -108,6 +112,43 @@ class RuleDslTest {
         assertTrue(dsl.contains("// Rule: RuleA"));
         assertTrue(dsl.contains("rule: { \"werkt\" \"bij\" } = Employment;"));
         assertTrue(dsl.contains("rule: { \"woont\" \"in\" } = Residence;"));
+    }
+
+    @Test
+    void attributesAreStableAndOrdered() {
+        var attrs = new HashMap<>(Map.of("source", "test", "code", "a\"b"));
+        var rule = WowoolRule.unnamed().matching("werkt", "bij").yields("Work", attrs);
+        int hash = rule.hashCode();
+        attrs.clear();
+        assertEquals(hash, rule.hashCode());
+        assertEquals("rule: { \"werkt\" \"bij\" } = Work@(code=\"a\\\"b\", source=\"test\");", rule.toDsl());
+        assertThrows(UnsupportedOperationException.class, () -> rule.attributes().clear());
+        assertEquals("rule: { \"werkt\" \"bij\" } = Work;",
+                WowoolRule.unnamed().matching("werkt", "bij").yields("Work", Map.of()).toDsl());
+    }
+
+    @Test
+    void unsupportedAttributesFailBeforeCompilation() {
+        var builder = WowoolRule.unnamed().matching("werkt");
+        assertThrows(IllegalArgumentException.class, () -> builder.yields("Work", Map.of("a)", "x")).toDsl());
+        for (String value : new String[]{"", "x\n", "a\\"}) {
+            assertThrows(IllegalArgumentException.class, () -> builder.yields("Work", Map.of("source", value)).toDsl());
+        }
+    }
+
+    @Test
+    void attributesSurviveNativeCompilation(@org.junit.jupiter.api.io.TempDir Path dir) {
+        assumeTrue(engine != null, "Requires a licensed native engine");
+        var rule = WowoolRule.named("Employment").matching("werkt", "bij").yields("Work",
+                Map.of("source", "test", "code", "a\"b\\c"));
+        var result = engine.compiler().compileRule(rule, dir.resolve("work.dom"), "dutch");
+        assertTrue(result.success(), () -> String.valueOf(result.diagnostics()));
+        try (var pipeline = engine.pipeline("dutch", result.outputFile().toString())) {
+            var match = pipeline.analyze("Jan werkt bij de gemeente.").findFirst("Work").orElseThrow();
+            assertEquals("test", match.firstAttribute("source").orElseThrow());
+            assertEquals("a\"b\\c", match.firstAttribute("code").orElseThrow());
+            assertFalse(pipeline.analyze("Jan woont bij de beek.").hasEntity("Work"));
+        }
     }
 
     @Test

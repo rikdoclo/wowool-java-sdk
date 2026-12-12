@@ -31,6 +31,12 @@ import java.nio.file.Path;
  *            Directory containing the language models (lxware/wowool)
  */
 public record WowoolConfig(String licenseKey, Path dylibDir, Path wowoolRoot) {
+
+    /** Returns the configured paths with the license key redacted. */
+    @Override
+    public String toString() {
+        return "WowoolConfig[licenseKey=[REDACTED], dylibDir=" + dylibDir + ", wowoolRoot=" + wowoolRoot + "]";
+    }
     public static Builder builder() {
         return new Builder();
     }

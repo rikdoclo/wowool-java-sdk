@@ -19,20 +19,22 @@ package com.wowool.sdk;
 import com.wowool.sdk.model.WowoolDocument;
 
 import java.time.Duration;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Objects;
-import java.util.concurrent.ArrayBlockingQueue;
-import java.util.concurrent.BlockingQueue;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.Condition;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Function;
 import java.util.stream.Stream;
 
@@ -43,13 +45,12 @@ import java.util.stream.Stream;
  */
 public final class WowoolPipelinePool implements AutoCloseable {
 
-    private final WowoolEngine engine;
-    private final String language;
-    private final List<String> domains;
     private final int capacity;
-    private final BlockingQueue<WowoolPipeline> available;
-    private final List<WowoolPipeline> allPipelines;
-    private final AtomicBoolean closed = new AtomicBoolean(false);
+    private final ReentrantLock lock = new ReentrantLock();
+    private final Condition returned = lock.newCondition();
+    private final ArrayDeque<WowoolPipeline> available;
+    private final Set<WowoolPipeline> borrowed = Collections.newSetFromMap(new IdentityHashMap<>());
+    private volatile boolean closed;
     private final ExecutorService virtualThreadExecutor = Executors.newVirtualThreadPerTaskExecutor();
 
     /**
@@ -68,17 +69,15 @@ public final class WowoolPipelinePool implements AutoCloseable {
         if (capacity <= 0) {
             throw new IllegalArgumentException("Pool capacity must be at least 1, got: " + capacity);
         }
-        this.engine = Objects.requireNonNull(engine, "engine must not be null");
-        this.language = Objects.requireNonNull(language, "language must not be null");
-        this.domains = (domains == null) ? Collections.emptyList() : List.copyOf(domains);
+        Objects.requireNonNull(engine, "engine must not be null");
+        Objects.requireNonNull(language, "language must not be null");
+        List<String> domainList = (domains == null) ? Collections.emptyList() : List.copyOf(domains);
         this.capacity = capacity;
-        this.available = new ArrayBlockingQueue<>(capacity);
-        this.allPipelines = new ArrayList<>(capacity);
+        this.available = new ArrayDeque<>(capacity);
 
         try {
             for (int i = 0; i < capacity; i++) {
-                WowoolPipeline pipeline = engine.createPipeline(language, this.domains);
-                allPipelines.add(pipeline);
+                WowoolPipeline pipeline = engine.createPipeline(language, domainList);
                 available.offer(pipeline);
             }
         } catch (Throwable t) {
@@ -107,38 +106,61 @@ public final class WowoolPipelinePool implements AutoCloseable {
      *            Maximum wait time
      * @return An active {@link WowoolPipeline}
      * @throws WowoolException
-     *             if timeout expires or pool is closed
+     *             if the wait times out or is interrupted
+     * @throws IllegalStateException
+     *             if the pool closes before acquisition
      */
     public WowoolPipeline acquire(Duration timeout) {
-        ensureOpen();
+        long remaining = TimeUnit.NANOSECONDS.convert(timeout);
+        lock.lock();
         try {
-            WowoolPipeline pipeline = available.poll(timeout.toMillis(), TimeUnit.MILLISECONDS);
-            if (pipeline == null) {
-                throw new WowoolException(
-                        "Timeout waiting for available pipeline in pool (capacity: " + capacity + ")");
+            ensureOpen();
+            while (available.isEmpty()) {
+                if (remaining <= 0) {
+                    throw new WowoolException(
+                            "Timeout waiting for available pipeline in pool (capacity: " + capacity + ")");
+                }
+                remaining = returned.awaitNanos(remaining);
+                ensureOpen();
             }
+            WowoolPipeline pipeline = available.removeFirst();
+            borrowed.add(pipeline);
             return pipeline;
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new WowoolException("Thread interrupted while waiting for pipeline from pool", e);
+        } finally {
+            lock.unlock();
         }
     }
 
     /**
-     * Returns a borrowed pipeline back to the pool.
+     * Returns a borrowed pipeline exactly once. Discard the reference after return.
+     * A pipeline returned after shutdown is closed by the pool.
      *
      * @param pipeline
-     *            Pipeline to return
+     *            Pipeline to return, or null for a no-op
+     * @throws IllegalArgumentException
+     *             if this pool has no active loan for the instance
      */
     public void release(WowoolPipeline pipeline) {
         if (pipeline == null) {
             return;
         }
-        if (closed.get()) {
-            pipeline.close();
-            return;
+        lock.lock();
+        try {
+            if (!borrowed.remove(pipeline)) {
+                throw new IllegalArgumentException("Pipeline is not currently borrowed from this pool.");
+            }
+            if (!closed) {
+                available.addLast(pipeline);
+                returned.signal();
+                return;
+            }
+        } finally {
+            lock.unlock();
         }
-        available.offer(pipeline);
+        pipeline.close();
     }
 
     /**
@@ -273,30 +295,46 @@ public final class WowoolPipelinePool implements AutoCloseable {
      * Returns the number of currently idle pipelines available in the pool.
      */
     public int availableCount() {
-        return available.size();
+        lock.lock();
+        try {
+            return available.size();
+        } finally {
+            lock.unlock();
+        }
     }
 
     /**
-     * Closes the pool and terminates all underlying native pipelines and background
-     * executors.
+     * Stops new leases, wakes waiting callers and closes idle pipelines. Active
+     * pipelines remain valid until returned. Keep the parent engine open until
+     * outstanding work has finished and all pipelines have been released.
      */
     @Override
     public void close() {
-        if (closed.compareAndSet(false, true)) {
-            virtualThreadExecutor.shutdown();
-            available.clear();
-            for (WowoolPipeline pipeline : allPipelines) {
-                try {
-                    pipeline.close();
-                } catch (Throwable ignored) {
-                }
+        List<WowoolPipeline> idle;
+        lock.lock();
+        try {
+            if (closed) {
+                return;
             }
-            allPipelines.clear();
+            closed = true;
+            returned.signalAll();
+            idle = List.copyOf(available);
+            available.clear();
+        } finally {
+            lock.unlock();
+        }
+        virtualThreadExecutor.shutdown();
+        for (WowoolPipeline pipeline : idle) {
+            try {
+                pipeline.close();
+            } catch (RuntimeException ignored) {
+                // Continue releasing the remaining native pipelines.
+            }
         }
     }
 
     private void ensureOpen() {
-        if (closed.get()) {
+        if (closed) {
             throw new IllegalStateException("WowoolPipelinePool is closed.");
         }
     }
