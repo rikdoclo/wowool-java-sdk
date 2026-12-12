@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [2.2.0] - 2026-12-13
+
+[Compare v2.1.1 with v2.2.0](https://github.com/rikdoclo/wowool-java-sdk/compare/v2.1.1...v2.2.0) · [Upgrade and rollback](docs/RELEASES.md)
+
+### Added
+
+- `WowoolPipelinePool.analyze(String, Duration)` and `withPipeline(Duration, Function)` let callers limit how long they wait for a pipeline. The timeout ends at acquisition.
+- `PipelineTimeoutException` identifies acquisition timeouts, including those from `acquire(Duration)`. Existing `WowoolException` handlers still catch it.
+- `pool.metrics()` reports capacity, idle and borrowed pipelines, waiting callers, acquisition timeouts and shutdown state. See the [executable Java example](docs/examples/PoolLimits.java).
+
+### Changed
+
+- Each `analyzeBatch` call now schedules at most one worker per pool slot. Results remain unmodifiable and in input order. The batch still stores all input references and results.
+- Timed acquisition includes lock contention and preserves interrupt status.
+
+### Fixed
+
+- A pipeline serializes native analysis, domain inspection and close operations with the same lock.
+- The final native result is released even when copying its JSON buffer fails.
+
+### Upgrade notes
+
+Existing method signatures remain available. For incremental work use [the stream overload](docs/DEVELOPER_GUIDE.md#choosing-an-analysis-method). Applications that use the new methods or exception type need their matching previous application build when reverting to 2.1.1.
+
+---
+
 ## [2.1.1] - 2026-12-13
 
 [Compare v2.1.0 with v2.1.1](https://github.com/rikdoclo/wowool-java-sdk/compare/v2.1.0...v2.1.1) · [Upgrade and rollback](docs/RELEASES.md)

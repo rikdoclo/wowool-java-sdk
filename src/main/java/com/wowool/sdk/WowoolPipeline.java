@@ -142,14 +142,16 @@ public final class WowoolPipeline implements AutoCloseable {
                     currentResultPtr = WowoolNative.processDomain(domPtr, currentResultPtr, exInfo);
                 }
 
-                // 3. Extract JSON buffer
-                byte[] jsonBytes = WowoolNative.getResultJsonBytes(currentResultPtr, callArena, exInfo);
+                // Release the final native result even if the JSON copy fails.
+                byte[] jsonBytes;
+                try {
+                    jsonBytes = WowoolNative.getResultJsonBytes(currentResultPtr, callArena, exInfo);
+                } finally {
+                    WowoolNative.decRef(currentResultPtr, exInfo);
+                }
                 String rawJson = new String(jsonBytes, StandardCharsets.UTF_8);
 
-                // 4. Release result object in native memory
-                WowoolNative.decRef(currentResultPtr, exInfo);
-
-                // 5. Parse into typed document
+                // Parse into a typed document
                 try {
                     return WowoolJsonParser.parse(inputText, rawJson);
                 } catch (IOException e) {
@@ -177,14 +179,19 @@ public final class WowoolPipeline implements AutoCloseable {
      * @return JSON string containing concepts, taxonomy, and rules
      */
     public String domainInfo(int domainIndex) {
-        ensureOpen();
-        if (domainIndex < 0 || domainIndex >= domainPtrs.size()) {
-            throw new IndexOutOfBoundsException(
-                    "Invalid domain index: " + domainIndex + " (domain count: " + domainPtrs.size() + ")");
-        }
-        try (Arena callArena = Arena.ofConfined()) {
-            MemorySegment exInfo = WowoolNative.allocateExceptionInfo(callArena);
-            return WowoolNative.getDomainInfo(domainPtrs.get(domainIndex), exInfo);
+        lock.lock();
+        try {
+            ensureOpen();
+            if (domainIndex < 0 || domainIndex >= domainPtrs.size()) {
+                throw new IndexOutOfBoundsException(
+                        "Invalid domain index: " + domainIndex + " (domain count: " + domainPtrs.size() + ")");
+            }
+            try (Arena callArena = Arena.ofConfined()) {
+                MemorySegment exInfo = WowoolNative.allocateExceptionInfo(callArena);
+                return WowoolNative.getDomainInfo(domainPtrs.get(domainIndex), exInfo);
+            }
+        } finally {
+            lock.unlock();
         }
     }
 
@@ -207,16 +214,25 @@ public final class WowoolPipeline implements AutoCloseable {
         return fn;
     }
 
+    /**
+     * Waits for analysis or domain inspection to finish before releasing native
+     * handles.
+     */
     @Override
-    public synchronized void close() {
-        if (closed.compareAndSet(false, true)) {
-            try (Arena temp = Arena.ofConfined()) {
-                MemorySegment exInfo = WowoolNative.allocateExceptionInfo(temp);
-                for (MemorySegment domPtr : domainPtrs) {
-                    WowoolNative.decRef(domPtr, exInfo);
+    public void close() {
+        lock.lock();
+        try {
+            if (closed.compareAndSet(false, true)) {
+                try (Arena temp = Arena.ofConfined()) {
+                    MemorySegment exInfo = WowoolNative.allocateExceptionInfo(temp);
+                    for (MemorySegment domPtr : domainPtrs) {
+                        WowoolNative.decRef(domPtr, exInfo);
+                    }
+                    WowoolNative.decRef(analyzerPtr, exInfo);
                 }
-                WowoolNative.decRef(analyzerPtr, exInfo);
             }
+        } finally {
+            lock.unlock();
         }
     }
 }

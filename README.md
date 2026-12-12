@@ -9,7 +9,7 @@
 
 High-performance, idiomatic native **Java SDK for the Wowool NLP & Linguistic Engine**, built on **Project Panama** (the Foreign Function & Memory API - JEP 454 / Java 22+).
 
-This SDK connects directly to the underlying C++ runtime (`libwowool.3.3.2.dylib` / `libwowool.so`) via the official C ABI (`tir_api_*`), delivering **pure in-memory NLP analysis in ~1 millisecond with zero Python runtime and zero IPC overhead**.
+This SDK connects directly to the underlying C++ runtime (`libwowool.3.3.2.dylib` / `libwowool.so`) via the official C ABI (`tir_api_*`), running analysis in the application process. Latency depends on the text, language, domains and hardware.
 
 > 📖 **Academic Research Paper:** For the full theoretical foundations, micro-architecture, and Panama FFM benchmark evaluation, see the published paper:  
 > **"Wowool: High-Throughput Deterministic Symbolic NLP with Multi-Language C-ABI and Project Panama FFM Interoperability"** (Doclo, Forest, Rubio De Hita, Grine, 2026).  
@@ -19,11 +19,11 @@ This SDK connects directly to the underlying C++ runtime (`libwowool.3.3.2.dylib
 
 ## Key Features
 
-- ⚡ **Sub-Millisecond Execution:** Direct C ABI downcalls with near zero-copy memory semantics via Panama `Arena` (< 1ms per document).
-- 🧵 **Project Loom Virtual Threads & Streams:** First-class unpinned Virtual Thread batch and stream analysis via `WowoolPipelinePool`.
+- ⚡ **Native analysis** uses direct C ABI calls and scoped Panama arenas.
+- 🧵 **Pipeline pools** support acquisition timeouts, usage metrics, bounded batch workers and lazy stream processing.
 - 📐 **Type-Safe Fluent Rule DSL (`com.wowool.sdk.rule`):** Declarative, compile-time checked Java builder for Wowool DSL rules without string concatenation.
 - 📍 **Rich Spatial & Linguistic Navigation:** Fast document navigation: `tokensBefore`, `tokensAfter`, `window`, `overlapping`, and lemma/POS filter queries.
-- ☕ **100% Pure Modern Java 22+:** Zero external runtime dependencies in core, no JNI boilerplate, no C++ compilation required.
+- ☕ **100% Pure Modern Java 22+:** Uses Jackson for JSON and an existing Wowool native library. No JNI boilerplate or C++ build required.
 - 🔒 **Type-Safe Linguistic Model:** Sealed `Annotation` hierarchy (`TokenSpan`, `EntitySpan`, `SentenceSpan`) enabling exhaustive pattern matching and attribute extraction.
 - 🧠 **Deterministic NLP:** Full access to Wowool's linguistic layers: deep morphology, Part-of-Speech tagging, tokenization, lemmatization, and cascading entity extraction.
 - ⚙️ **Dynamic Rule Compilation:** Compile structured rules or raw `.wow` / `.woc` source files directly to binary `.dom` domains from Java.
@@ -60,7 +60,7 @@ Use the following dependency in your project's `pom.xml`.
 <dependency>
     <groupId>com.wowool</groupId>
     <artifactId>wowool-sdk-java</artifactId>
-    <version>2.1.1</version>
+    <version>2.2.0</version>
 </dependency>
 ```
 
@@ -74,7 +74,7 @@ The SDK provides automated on-demand provisioning for developer workstations:
 To manually pre-download or install specific language models:
 ```bash
 # Using Java:
-java -cp wowool-sdk-java-2.1.1.jar com.wowool.sdk.installer.WowoolInstaller --languages=dutch
+java -cp wowool-sdk-java-2.2.0.jar com.wowool.sdk.installer.WowoolInstaller --languages=dutch
 
 # Or using the standalone shell script:
 ./scripts/install-wowool.sh --target=$HOME/.wowool --languages=dutch
@@ -237,6 +237,8 @@ try (WowoolEngine engine = WowoolEngine.create()) {
 
 ![Wowool Java SDK Loom Concurrency Architecture](docs/images/wowool-java-sdk-loom-concurrency.png)
 
+[PoolLimits.java](docs/examples/PoolLimits.java) shows how to handle a busy pool and inspect `pool.metrics()`. The timeout covers acquisition only. Each batch starts at most one worker per pool slot and retains the complete result list. For incremental processing, use [the stream overload](docs/DEVELOPER_GUIDE.md#choosing-an-analysis-method).
+
 Prefer `withPipeline` for scoped access. Always finish asynchronous work before closing the pool and its engine. See [pool ownership and shutdown](docs/DEVELOPER_GUIDE.md#pool-ownership-and-shutdown).
 
 ```java
@@ -340,7 +342,7 @@ For complete OS-specific guides (including Ubuntu/Debian ICU dependencies, RHEL/
 
 ## Empirical Performance & Panama FFM Benchmarks
 
-Empirical performance benchmark results on Apple Silicon (12 cores) with Java 22 Panama FFM API (direct C ABI downcalls, zero heap bloat):
+These historical measurements on 12-core Apple Silicon illustrate workload differences. Run the benchmark suite on your deployment hardware for release-specific figures.
 
 ### Single-Thread Hot Path Latency & Throughput
 | Pipeline Configuration | Document Chars | Tokens | Mean Latency (ms) | P90 Latency (ms) | Throughput (Tokens/s) |
@@ -351,7 +353,7 @@ Empirical performance benchmark results on Apple Silicon (12 cores) with Java 22
 | **Full NER + POS (Short)** | 109 | 17 | **0.87 ms** | 0.95 ms | **19,500+** |
 | **Full NER + POS (Medium)** | 4,150 | 650 | **20.38 ms** | 21.10 ms | **31,800+** |
 
-### Multi-Core Linear Scaling Profile (`WowoolPipelinePool`)
+### Multi-Core Scaling Profile (`WowoolPipelinePool`)
 | Active Worker Threads | Total Processed Documents | Aggregate Throughput | Speedup Factor |
 | :---: | :---: | :---: | :---: |
 | **1 Thread** | 25 | 31,881 tokens/s | **1.00x** (baseline) |

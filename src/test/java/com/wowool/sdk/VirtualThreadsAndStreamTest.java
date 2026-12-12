@@ -79,12 +79,8 @@ class VirtualThreadsAndStreamTest {
         try (var pool = engine.pool("dutch", 1)) {
             var active = pool.acquire();
             var waiter = new java.util.concurrent.FutureTask<WowoolPipeline>(() -> pool.acquire());
-            Thread thread = Thread.startVirtualThread(waiter);
-            long start = System.nanoTime();
-            while (thread.getState() != Thread.State.TIMED_WAITING && System.nanoTime() - start < 2_000_000_000L) {
-                Thread.sleep(1);
-            }
-            assertEquals(Thread.State.TIMED_WAITING, thread.getState());
+            Thread.startVirtualThread(waiter);
+            awaitWaiters(pool, 1);
             pool.close();
             var failure = assertThrows(ExecutionException.class, () -> waiter.get(2, TimeUnit.SECONDS));
             assertInstanceOf(IllegalStateException.class, failure.getCause());
@@ -92,6 +88,95 @@ class VirtualThreadsAndStreamTest {
             pool.release(active);
             assertThrows(IllegalStateException.class, () -> active.analyze("Test."));
             assertEquals(0, pool.availableCount());
+            assertEquals(new WowoolPipelinePool.Metrics(1, 0, 0, 0, 0, true), pool.metrics());
+        }
+    }
+
+    private static void awaitWaiters(WowoolPipelinePool pool, int expected) throws InterruptedException {
+        long start = System.nanoTime();
+        while (pool.metrics().waiting() < expected && System.nanoTime() - start < 5_000_000_000L) {
+            Thread.sleep(1);
+        }
+        assertEquals(expected, pool.metrics().waiting());
+    }
+
+    @Test
+    void timedAcquisitionAndCallbackFailurePreserveCapacity() {
+        assumeTrue(engine != null, "Requires a licensed native engine");
+        try (var pool = engine.pool("dutch", 1)) {
+            var held = pool.acquire();
+            try {
+                assertThrows(PipelineTimeoutException.class, () -> pool.analyze("Busy", Duration.ZERO));
+                assertThrows(PipelineTimeoutException.class, () -> pool.withPipeline(Duration.ofMillis(5), p -> {
+                    throw new AssertionError("A timed-out callback must not execute");
+                }));
+                assertEquals(new WowoolPipelinePool.Metrics(1, 0, 1, 0, 2, false), pool.metrics());
+            } finally {
+                pool.release(held);
+            }
+            var failure = new IllegalArgumentException("callback failure");
+            assertSame(failure,
+                    assertThrows(IllegalArgumentException.class, () -> pool.withPipeline(Duration.ZERO, p -> {
+                        throw failure;
+                    })));
+            assertEquals("Test.", pool.analyze("Test.", Duration.ZERO).text());
+            assertEquals(new WowoolPipelinePool.Metrics(1, 1, 0, 0, 2, false), pool.metrics());
+        }
+    }
+
+    @Test
+    void interruptionRestoresFlagAndRemovesWaiter() throws Exception {
+        assumeTrue(engine != null, "Requires a licensed native engine");
+        try (var pool = engine.pool("dutch", 1)) {
+            var held = pool.acquire();
+            try {
+                var waiter = new java.util.concurrent.FutureTask<Boolean>(() -> {
+                    var failure = assertThrows(WowoolException.class, () -> pool.acquire());
+                    assertInstanceOf(InterruptedException.class, failure.getCause());
+                    return Thread.currentThread().isInterrupted();
+                });
+                Thread thread = Thread.startVirtualThread(waiter);
+                awaitWaiters(pool, 1);
+                thread.interrupt();
+                assertTrue(waiter.get(5, TimeUnit.SECONDS));
+                assertEquals(new WowoolPipelinePool.Metrics(1, 0, 1, 0, 0, false), pool.metrics());
+            } finally {
+                pool.release(held);
+            }
+        }
+    }
+
+    @Test
+    void batchLimitsWaitingWorkersAndPreservesOrder() throws Exception {
+        assumeTrue(engine != null, "Requires a licensed native engine");
+        try (var pool = engine.pool("dutch", 2)) {
+            List<String> texts = java.util.stream.IntStream.range(0, 256).mapToObj(i -> "Test " + i + ".").toList();
+            var a = pool.acquire();
+            var b = pool.acquire();
+            var batch = new java.util.concurrent.FutureTask<>(() -> pool.analyzeBatch(texts));
+            try {
+                Thread.startVirtualThread(batch);
+                awaitWaiters(pool, pool.capacity());
+            } finally {
+                pool.release(a);
+                pool.release(b);
+            }
+            var docs = batch.get(15, TimeUnit.SECONDS);
+            assertEquals(texts, docs.stream().map(WowoolDocument::text).toList());
+            assertThrows(UnsupportedOperationException.class, docs::clear);
+            assertEquals(2, pool.metrics().available());
+        }
+    }
+
+    @Test
+    void streamAndCollectionHaveDifferentEvaluationTimes() {
+        assumeTrue(engine != null, "Requires a licensed native engine");
+        try (var pool = engine.pool("dutch", 1)) {
+            var lazy = pool.analyzeStream(Stream.of("Test."));
+            var eager = pool.analyzeStream(List.of("Test."));
+            pool.close();
+            assertEquals("Test.", eager.findFirst().orElseThrow().text());
+            assertThrows(IllegalStateException.class, lazy::findFirst);
         }
     }
 

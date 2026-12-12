@@ -1,7 +1,7 @@
 # Wowool Java SDK — Developer Guide & Technical Reference
 
 **Author:** Rik Doclo  
-**Version:** 2.1.1
+**Version:** 2.2.0
 **Repository:** [https://github.com/rikdoclo/wowool-java-sdk](https://github.com/rikdoclo/wowool-java-sdk)  
 **Java Compatibility:** Java 22+ (including Java 25 LTS)  
 **Associated Academic Paper:** [https://doi.org/10.5281/zenodo.23441610](https://doi.org/10.5281/zenodo.23441610)
@@ -34,6 +34,7 @@
 4. [Type-Safe Fluent Rule DSL (`com.wowool.sdk.rule`)](#4-type-safe-fluent-rule-dsl-comwowoolsdkrule)
 5. [Concurrency: Project Loom Virtual Threads & Streams](#5-concurrency-project-loom-virtual-threads--streams)
    - [Pool ownership and shutdown](#pool-ownership-and-shutdown)
+   - [Choosing an analysis method](#choosing-an-analysis-method)
    - [Batch Processing & Stream Pipelines](#batch-processing--stream-pipelines)
    - [Pipeline Pooling for Microservices](#pipeline-pooling-for-microservices)
 6. [Resilient Multi-Platform Discovery & Diagnostics](#6-resilient-multi-platform-discovery--diagnostics)
@@ -393,6 +394,23 @@ When using `acquire()` directly, call `release(pipeline)` exactly once in a `fin
 Stop submissions, finish all futures and streams, close the pool, then close the engine. If shutdown starts early, waiting acquisitions fail with `IllegalStateException`. Closing the pool releases idle pipelines immediately. Outstanding loans are closed on return. Keep the engine alive until all borrowers have returned.
 
 ![Wowool Java SDK Loom Concurrency Architecture](images/wowool-java-sdk-loom-concurrency.png)
+
+### Choosing an analysis method
+
+| Method | When work starts | Resource limits |
+| --- | --- | --- |
+| `analyze(text, timeout)` | On the caller's thread | Waits up to the requested duration to acquire a pipeline |
+| `withPipeline(timeout, action)` | Runs the callback after acquisition | Always returns the loan after the callback |
+| `analyzeBatch(collection)` | Processes the entire batch before returning | At most one virtual worker per pool slot per call. Memory grows with input and result count |
+| `analyzeStream(collection)` | Completes the batch before returning a stream | Retains the complete result list |
+| `analyzeStream(stream)` | Maps elements as consumed | Consume within the pool's lifetime. Close file-backed streams |
+| `analyzeAsync(text)` | Schedules a task on submission | Bound outstanding submissions in the caller and join futures before shutdown |
+
+The acquisition timeout also applies to `acquire(Duration)`. Zero or negative durations request an immediate attempt. A timeout throws `PipelineTimeoutException`, a subclass of `WowoolException`. No callback or analysis starts on timeout. Once acquired, an analysis can exceed the requested wait. Interruption preserves the thread's interrupt flag and produces a `WowoolException` with an `InterruptedException` cause. Closing the pool wakes blocked acquisitions with `IllegalStateException`.
+
+Read `pool.metrics()` to observe capacity, available and borrowed instances, callers waiting on the pool condition, cumulative acquisition timeouts and the closed flag. A snapshot reserves no capacity. Threads still contending for the lock are excluded from the waiter count. After close, the borrowed count can remain positive until the last return. Never use a snapshot as a shutdown barrier.
+
+[PoolLimits.java](examples/PoolLimits.java) occupies the only pipeline, handles an immediate timeout, releases it and verifies a subsequent callback and ordered batch. See [running the examples](RELEASES.md#run-the-examples).
 
 ### Batch Processing & Stream Pipelines
 
