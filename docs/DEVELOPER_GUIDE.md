@@ -1,7 +1,7 @@
 # Wowool Java SDK — Developer Guide & Technical Reference
 
 **Author:** Rik Doclo  
-**Version:** 2.2.0
+**Version:** 2.3.0
 **Repository:** [https://github.com/rikdoclo/wowool-java-sdk](https://github.com/rikdoclo/wowool-java-sdk)  
 **Java Compatibility:** Java 22+ (including Java 25 LTS)  
 **Associated Academic Paper:** [https://doi.org/10.5281/zenodo.23441610](https://doi.org/10.5281/zenodo.23441610)
@@ -29,6 +29,7 @@
    - [WowoolPipeline: Sequential Domain Chaining](#wowoolpipeline-sequential-domain-chaining)
    - [WowoolDocument & Sealed Annotation Model](#wowooldocument--sealed-annotation-model)
    - [Rich Spatial & Linguistic Navigation](#rich-spatial--linguistic-navigation)
+   - [Options, Diagnostics, Filtering and Hot-Reload (2.3.0)](#options-diagnostics-filtering-and-hot-reload-230)
    - [LanguageIdentifier: High-Speed Language Classification](#languageidentifier-high-speed-language-classification)
    - [DomainCompiler: Compiling Rules on the Fly](#domaincompiler-compiling-rules-on-the-fly)
 4. [Type-Safe Fluent Rule DSL (`com.wowool.sdk.rule`)](#4-type-safe-fluent-rule-dsl-comwowoolsdkrule)
@@ -77,6 +78,19 @@ The native Wowool engine exposes its C ABI through functions prefixed with `tir_
 | `tir_api_get_result_json_buffer` | `getJsonBufferHandle` | Retrieves binary JSON result buffer directly from off-heap |
 | `tir_api_dec_ref` | `decRefHandle` | Decrements native reference count and frees memory |
 | `tir_api_compile_domain`| `compileDomainHandle` | Compiles `.wow` rule files or Base64 code into `.dom` |
+| `tir_api_engine_release_domain` | `releaseDomainHandle` | Evicts a single domain from the native `DomainStore` cache |
+| `tir_api_engine_purge_domains` | `purgeDomainsHandle` | Purges cached domains using optional count/lifetime limits |
+| `tir_api_get_internal_result_json_buffer` | `getInternalJsonBufferHandle` | Reads internal Blackboard JSON (deleted/filtered concepts & streams) |
+| `tir_api_get_profiling_json_buffer` | `getProfilingJsonBufferHandle` | Reads native C++ per-rule and per-lexicon profiling JSON |
+| `tir_api_get_result_json_metadata_buffer` | `getMetadataJsonBufferHandle` | Reads Blackboard document metadata JSON |
+| `tir_api_get_result_id_buffer` | `getResultIdBufferHandle` | Reads document identifier stored on the Blackboard |
+| `tir_api_domain_filename` | `domainFilenameHandle` | Returns the canonical `.dom` path opened by the native engine |
+| `tir_api_analyze_filename` | `analyzeFilenameHandle` | Returns the canonical `.language` path opened by the native engine |
+| `tir_api_get_domain_concepts` | `getDomainConceptsHandle` | Lists exported public concept URIs from a `.dom` file |
+| `tir_api_create_filter` | `createFilterHandle` | Creates a native post-analysis concept whitelist filter |
+| `tir_api_filter_process` | `filterProcessHandle` | Applies a native concept filter to a Blackboard result |
+| `tir_api_filter_info` | `filterInfoHandle` | Returns native filter metadata JSON |
+| `tir_api_parse_pipeline` | `parsePipelineHandle` | Parses a CLI-style pipeline specification string into JSON |
 
 ### System Architecture & Layering Stack
 
@@ -194,14 +208,24 @@ The SDK formalizes all linguistic spans through a **sealed `Annotation` hierarch
 
 #### Universal `Annotation` Interface Contracts
 Every annotation implements:
-- `int beginOffset()`: 0-based character start index (inclusive).
-- `int endOffset()`: 0-based character end index (exclusive).
-- `int length()`: Character span length (`endOffset - beginOffset`).
+- `int beginOffset()`: 0-based UTF-16 character start index (inclusive).
+- `int endOffset()`: 0-based UTF-16 character end index (exclusive).
+- `int length()`: UTF-16 character span length (`endOffset - beginOffset`).
+- `int beginByteOffset()`: 0-based UTF-8 byte start index (inclusive).
+- `int endByteOffset()`: 0-based UTF-8 byte end index (exclusive).
+- `int byteLength()`: UTF-8 byte span length (`endByteOffset - beginByteOffset`).
 - Type checks: `isToken()`, `isEntity()`, `isSentence()`.
 - Spatial queries:
   - `contains(Annotation other)`: Tests if another span is fully enclosed within this span.
   - `containsOffset(int offset)`: Tests if a character index falls inside `[beginOffset, endOffset)`.
   - `overlaps(Annotation other)`: Tests if two spans share overlapping character ranges.
+
+#### Lossless Morphology, Compounds & Sentence Attributes (2.3.0)
+- `TokenSpan` retains every morphological reading emitted by `afst++` in `List<Morpheme> morphology()`, including recursive compound decomposition trees (`components()`, `isCompound()`, `primaryMorpheme().orElseThrow().head()`), property tags (`morphProperties()`), and ambiguity checks (`isAmbiguous()`).
+- `TokenSpan.stem()` now reflects the lemma/stem rather than morphological property tags (`morph[2]`). Use `morphProperties()` or `Morpheme.properties()` for tags such as `"compound"` or `"guesser"`.
+- `SentenceSpan` preserves sentence-level attributes via `attributes()`, `firstAttribute(String)`, and `isHeader()`.
+- `WowoolDocument.hasGaplessTokenCoverage()` checks that token offsets form a monotonic, non-overlapping partition with whitespace-only gaps.
+- Backwards-compatible constructors preserve the 2.2.0 signatures on `TokenSpan`, `EntitySpan`, `SentenceSpan`, and `WowoolDocument`.
 
 #### Exhaustive Java 22+ Pattern Matching
 Because `Annotation` is a `sealed interface`, you can traverse annotations with compiler-verified pattern matching:
@@ -294,6 +318,29 @@ List<TokenSpan> caps = doc.tokensByFlag("init-cap");
 // 4. Predicate search
 List<TokenSpan> longWords = doc.findTokens(t -> t.text().length() > 12);
 ```
+
+### Options, Diagnostics, Filtering and Hot-Reload (2.3.0)
+
+Four immutable option records with fluent builders expose native C-ABI configuration without breaking existing overloads:
+
+- **`AnalyzerOptions`:** Controls POS disambiguation (`disambiguate`), HMM tagging (`hmm`), anaphora resolution (`anaphora`), date anchors (`initialDate`, `dateOrder`, `documentDateFormat`), native `profiler`, `debugFlags`, and `customOptions`. Convenience factories: `defaults()`, `allReadings()`, `withProfiler()`.
+- **`DomainOptions`:** Controls native `DomainStore` caching (`cache`), concept whitelist (`annotations`), `disablePluginCalls`, `profiler`, and `customOptions`. Convenience factories: `defaults()`, `uncached()`, `withProfiler()`.
+- **`DocumentOptions`:** Controls per-document `id`, temporal anchor dates (`documentDate`, `initialDate`, `dateOrder`, `documentDateFormat`), `profiler`, and optional Blackboard capture flags (`captureInternalTrace`, `captureProfiling`, `captureMetadata`). Convenience factories: `defaults()`, `withId(String)`, `withIsoDate(String)`, `fullDiagnostics()`.
+- **`CompilerOptions`:** Controls `strict`, `force`, `parseOnly`, `unitTest`, `disablePluginCalls`, `threads`, and `ignoreCodes`. Use `DomainCompiler.validateSource(source, language)` for zero-disk syntax and semantic checks.
+
+**Diagnostics & Profiling:**
+- `doc.internalTrace()` returns an optional `InternalTrace` containing active, `deletedConcepts()`, and `filteredConcepts()` (`InternalConceptSpan`) plus all six native matching streams (`literal`, `lemma`, `normalized_literal`, `normalized_lemma`, `component`, `head`).
+- `doc.profileReport()` returns an optional `ProfileReport` with per-rule and per-lexicon `RuleProfileEntry` nanosecond timings and trigger counts.
+
+**Native Filtering & Declarative Specs:**
+- `WowoolFilter` (`engine.filter("Person", ...)`) prunes unselected concepts directly on the native Blackboard prior to JSON serialization. Its operations and `close()` are lock-serialized; the caller retains ownership of any filter passed into `createPipeline(...)` and must keep it open for the lifetime of the pipeline.
+- `WowoolPipelineSpec.parse("dutch(disambiguate=false,hmm=false),entity")` parses CLI-style expressions via `tir_api_parse_pipeline` and can be instantiated directly with `engine.pipelineFromSpec(String)` or `engine.createPipeline(WowoolPipelineSpec)`.
+
+**Hot-Reload & Provenance:**
+- `engine.releaseDomain(...)` and `engine.purgeDomains(keepCount, maxIdleSeconds)` evict cached `.dom` binaries so recompiled domains load freshly without restarting the engine. Negative retention limits throw `IllegalArgumentException`.
+- `pipeline.resolvedAnalyzerFile()`, `pipeline.resolvedDomainFile(int)`, `engine.domainConcepts(Path)`, and `engine.nativeEngineInfo()` expose canonical loaded file paths, exported concepts, and runtime version metadata for provenance auditing.
+
+See [MorphologyAndDiagnostics.java](examples/MorphologyAndDiagnostics.java) for a runnable end-to-end check.
 
 ---
 

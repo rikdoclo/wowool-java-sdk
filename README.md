@@ -20,6 +20,8 @@ This SDK connects directly to the underlying C++ runtime (`libwowool.3.3.2.dylib
 ## Key Features
 
 - ⚡ **Native analysis** uses direct C ABI calls and scoped Panama arenas.
+- 🔬 **Lossless Morphology & Dual Offsets:** Full recursive compound trees (`Morpheme`), `allReadings` mode, and dual UTF-16 character / UTF-8 byte offsets with `hasGaplessTokenCoverage()`.
+- 🧪 **Diagnostics, Profiling & Native Filtering:** Capture internal Blackboard traces (`InternalTrace`), C++ rule/lexicon timings (`ProfileReport`), hot-reload domain caches (`releaseDomain` / `purgeDomains`), prune concepts natively (`WowoolFilter`), and parse CLI-style specs (`WowoolPipelineSpec`).
 - 🧵 **Pipeline pools** support acquisition timeouts, usage metrics, bounded batch workers and lazy stream processing.
 - 📐 **Type-Safe Fluent Rule DSL (`com.wowool.sdk.rule`):** Declarative, compile-time checked Java builder for Wowool DSL rules without string concatenation.
 - 📍 **Rich Spatial & Linguistic Navigation:** Fast document navigation: `tokensBefore`, `tokensAfter`, `window`, `overlapping`, and lemma/POS filter queries.
@@ -60,7 +62,7 @@ Use the following dependency in your project's `pom.xml`.
 <dependency>
     <groupId>com.wowool</groupId>
     <artifactId>wowool-sdk-java</artifactId>
-    <version>2.2.0</version>
+    <version>2.3.0</version>
 </dependency>
 ```
 
@@ -74,7 +76,7 @@ The SDK provides automated on-demand provisioning for developer workstations:
 To manually pre-download or install specific language models:
 ```bash
 # Using Java:
-java -cp wowool-sdk-java-2.2.0.jar com.wowool.sdk.installer.WowoolInstaller --languages=dutch
+java -cp wowool-sdk-java-2.3.0.jar com.wowool.sdk.installer.WowoolInstaller --languages=dutch
 
 # Or using the standalone shell script:
 ./scripts/install-wowool.sh --target=$HOME/.wowool --languages=dutch
@@ -292,6 +294,48 @@ List<TokenSpan> window  = doc.window(einstein, 1);       // 1 before + inside + 
 List<TokenSpan> verbs = doc.tokensByPos("Verb");
 List<TokenSpan> matchingLemmas = doc.tokensByLemma("geboren");
 List<String> allLemmas = doc.lemmas();
+```
+
+---
+
+### 6. Deep Morphology, Diagnostics, Filtering & Hot-Reload (2.3.0)
+
+Use [MorphologyAndDiagnostics.java](docs/examples/MorphologyAndDiagnostics.java) to verify recursive compound trees, `AnalyzerOptions.allReadings()`, internal Blackboard traces, native profiling, `WowoolFilter`, and `WowoolPipelineSpec`. See the [Developer Guide](docs/DEVELOPER_GUIDE.md#options-diagnostics-filtering-and-hot-reload-230) for full API details.
+
+```java
+import com.wowool.sdk.AnalyzerOptions;
+import com.wowool.sdk.DocumentOptions;
+import com.wowool.sdk.WowoolEngine;
+import com.wowool.sdk.WowoolFilter;
+import com.wowool.sdk.WowoolPipeline;
+import com.wowool.sdk.WowoolPipelineSpec;
+import com.wowool.sdk.model.WowoolDocument;
+
+try (WowoolEngine engine = WowoolEngine.create()) {
+    WowoolPipelineSpec spec = WowoolPipelineSpec.parse("dutch(profiler=true),entity");
+    DocumentOptions opts = DocumentOptions.builder()
+        .id("doc-23")
+        .documentDate("2025-05-15")
+        .dateOrder("YMD")
+        .documentDateFormat("%Y-%m-%d")
+        .captureInternalTrace(true)
+        .captureProfiling(true)
+        .build();
+
+    try (WowoolFilter filter = engine.filter("Person");
+         WowoolPipeline pipe = engine.createPipeline(spec)) {
+        WowoolDocument doc = pipe.analyze("Mark Van Den Berg werkte bij Omega Pharma in Brussel.", opts, filter);
+        doc.internalTrace().ifPresent(trace ->
+            System.out.println("Filtered concepts: " + trace.filteredConcepts().size())
+        );
+        doc.profileReport().ifPresent(profile ->
+            System.out.println("Triggered rules: " + profile.totalTriggeredRules())
+        );
+    }
+
+    // Evict a recompiled .dom file from the native cache before creating a new pipeline
+    engine.releaseDomain("custom_domain");
+}
 ```
 
 ---

@@ -26,7 +26,8 @@ import java.util.stream.Collectors;
 
 /**
  * Result of a Wowool document analysis. Contains strongly typed models for
- * sentences, entities, and tokens, with high-performance convenience queries.
+ * sentences, entities, and tokens, optional native diagnostic/profiling traces,
+ * and high-performance spatial and linguistic convenience queries.
  *
  * @param text
  *            The original analyzed text
@@ -40,13 +41,105 @@ import java.util.stream.Collectors;
  *            List of all tokens
  * @param rawJson
  *            The raw JSON output emitted by the native Wowool C++ engine
+ * @param id
+ *            Optional document identifier assigned on the native Blackboard
+ * @param metadataJson
+ *            Optional Blackboard metadata JSON buffer
+ * @param internalJson
+ *            Optional raw internal Blackboard JSON buffer
+ * @param profilingJson
+ *            Optional raw native rule/lexicon profiling JSON buffer
+ * @param internalTrace
+ *            Optional parsed {@link InternalTrace} (deleted/filtered concepts
+ *            and matching streams)
+ * @param profileReport
+ *            Optional parsed {@link ProfileReport} (per-rule nanosecond timings
+ *            and triggers)
  */
 public record WowoolDocument(String text, String language, List<SentenceSpan> sentences, List<EntitySpan> entities,
-        List<TokenSpan> tokens, String rawJson) {
+        List<TokenSpan> tokens, String rawJson, Optional<String> id, Optional<String> metadataJson,
+        Optional<String> internalJson, Optional<String> profilingJson, Optional<InternalTrace> internalTrace,
+        Optional<ProfileReport> profileReport) {
+
     public WowoolDocument {
         sentences = (sentences == null) ? Collections.emptyList() : Collections.unmodifiableList(sentences);
         entities = (entities == null) ? Collections.emptyList() : Collections.unmodifiableList(entities);
         tokens = (tokens == null) ? Collections.emptyList() : Collections.unmodifiableList(tokens);
+        id = (id == null) ? Optional.empty() : id;
+        metadataJson = (metadataJson == null) ? Optional.empty() : metadataJson;
+        internalJson = (internalJson == null) ? Optional.empty() : internalJson;
+        profilingJson = (profilingJson == null) ? Optional.empty() : profilingJson;
+        internalTrace = (internalTrace == null) ? Optional.empty() : internalTrace;
+        profileReport = (profileReport == null) ? Optional.empty() : profileReport;
+    }
+
+    /**
+     * Backwards-compatible constructor preserving the 2.2.0 signature.
+     *
+     * @param text
+     *            Analyzed text
+     * @param language
+     *            Resolved language
+     * @param sentences
+     *            Segmented sentences
+     * @param entities
+     *            Extracted entities
+     * @param tokens
+     *            Extracted tokens
+     * @param rawJson
+     *            Raw native JSON
+     */
+    public WowoolDocument(String text, String language, List<SentenceSpan> sentences, List<EntitySpan> entities,
+            List<TokenSpan> tokens, String rawJson) {
+        this(text, language, sentences, entities, tokens, rawJson, Optional.empty(), Optional.empty(), Optional.empty(),
+                Optional.empty(), Optional.empty(), Optional.empty());
+    }
+
+    /**
+     * Verifies whether the document's {@link #tokens()} form a strictly monotonic,
+     * non-overlapping partition of {@link #text()} where every uncovered character
+     * interval consists exclusively of Unicode whitespace.
+     *
+     * @return {@code true} if token offsets are valid, monotonic, and leave only
+     *         whitespace gaps
+     * @since 2.3.0
+     */
+    public boolean hasGaplessTokenCoverage() {
+        if (text == null) {
+            return false;
+        }
+        int charLen = text.length();
+        int charCursor = 0;
+        int byteCursor = 0;
+
+        for (TokenSpan token : tokens) {
+            int begin = token.beginOffset();
+            int end = token.endOffset();
+            if (begin < charCursor || end < begin || end > charLen) {
+                return false;
+            }
+            if (token.beginByteOffset() < byteCursor || token.endByteOffset() < token.beginByteOffset()) {
+                return false;
+            }
+            if (!isAllWhitespace(text, charCursor, begin)) {
+                return false;
+            }
+            charCursor = end;
+            byteCursor = token.endByteOffset();
+        }
+
+        return isAllWhitespace(text, charCursor, charLen);
+    }
+
+    private static boolean isAllWhitespace(String s, int from, int to) {
+        for (int i = from; i < to;) {
+            int cp = s.codePointAt(i);
+            if (!Character.isWhitespace(cp) && !Character.isSpaceChar(cp)) {
+                return false;
+            }
+            i += Character.charCount(cp);
+        }
+        return true;
     }
 
     /**
@@ -296,7 +389,8 @@ public record WowoolDocument(String text, String language, List<SentenceSpan> se
     }
 
     /**
-     * Finds all tokens matching the given lemma (case-insensitive).
+     * Finds all tokens matching the given lemma across any retained morphological
+     * reading (case-insensitive).
      *
      * @param lemma
      *            Dictionary base form
@@ -306,7 +400,19 @@ public record WowoolDocument(String text, String language, List<SentenceSpan> se
         if (lemma == null || lemma.isBlank()) {
             return Collections.emptyList();
         }
-        return tokens.stream().filter(t -> t.lemma() != null && t.lemma().equalsIgnoreCase(lemma)).toList();
+        return tokens.stream().filter(t -> matchesLemma(t, lemma)).toList();
+    }
+
+    private static boolean matchesLemma(TokenSpan t, String target) {
+        if (t.lemma() != null && t.lemma().equalsIgnoreCase(target)) {
+            return true;
+        }
+        for (Morpheme m : t.morphology()) {
+            if (m.lemma().equalsIgnoreCase(target)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -321,8 +427,19 @@ public record WowoolDocument(String text, String language, List<SentenceSpan> se
         if (pos == null || pos.isBlank()) {
             return Collections.emptyList();
         }
-        return tokens.stream()
-                .filter(t -> t.pos() != null && (t.pos().equalsIgnoreCase(pos) || t.pos().startsWith(pos))).toList();
+        return tokens.stream().filter(t -> matchesPos(t, pos)).toList();
+    }
+
+    private static boolean matchesPos(TokenSpan t, String target) {
+        if (t.pos() != null && (t.pos().equalsIgnoreCase(target) || t.pos().startsWith(target))) {
+            return true;
+        }
+        for (Morpheme m : t.morphology()) {
+            if (!m.pos().isEmpty() && (m.pos().equalsIgnoreCase(target) || m.pos().startsWith(target))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -368,7 +485,7 @@ public record WowoolDocument(String text, String language, List<SentenceSpan> se
         if (lemma == null || lemma.isBlank()) {
             return false;
         }
-        return tokens.stream().anyMatch(t -> t.lemma() != null && t.lemma().equalsIgnoreCase(lemma));
+        return tokens.stream().anyMatch(t -> matchesLemma(t, lemma));
     }
 
     /**
@@ -383,8 +500,7 @@ public record WowoolDocument(String text, String language, List<SentenceSpan> se
         if (pos == null || pos.isBlank()) {
             return false;
         }
-        return tokens.stream()
-                .anyMatch(t -> t.pos() != null && (t.pos().equalsIgnoreCase(pos) || t.pos().startsWith(pos)));
+        return tokens.stream().anyMatch(t -> matchesPos(t, pos));
     }
 
     /**

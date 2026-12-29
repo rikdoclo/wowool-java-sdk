@@ -7,6 +7,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [2.3.0] - 2026-12-29
+
+[Compare v2.2.0 with v2.3.0](https://github.com/rikdoclo/wowool-java-sdk/compare/v2.2.0...v2.3.0) · [Upgrade and rollback](docs/RELEASES.md)
+
+### Added
+
+- Lossless recursive morphology (`Morpheme`) and compound decomposition trees on `TokenSpan` (`morphology()`, `primaryMorpheme()`, `morphProperties()`, `components()`, `isCompound()`, `isAmbiguous()`).
+- Dual UTF-16 character and UTF-8 byte offsets (`beginByteOffset()`, `endByteOffset()`, `byteLength()`) on `Annotation`, `TokenSpan`, `EntitySpan`, and `SentenceSpan`, plus `WowoolDocument.hasGaplessTokenCoverage()`.
+- Sentence-level attributes (`attributes()`, `firstAttribute(String)`, `isHeader()`) on `SentenceSpan`.
+- Immutable options records and builders: `AnalyzerOptions`, `DomainOptions`, `DocumentOptions`, and `CompilerOptions`, wired through `WowoolEngine`, `WowoolPipeline`, `WowoolPipelinePool`, and `DomainCompiler`.
+- In-memory rule validation (`DomainCompiler.validateSource(String, String)`) without disk output.
+- Internal Blackboard trace (`InternalTrace`, `InternalConceptSpan`, `doc.internalTrace()`, `doc.internalJson()`, `doc.metadataJson()`) exposing deleted/filtered concepts and all six native matching streams.
+- Native C++ rule and lexicon profiling (`ProfileReport`, `RuleProfileEntry`, `doc.profileReport()`, `doc.profilingJson()`).
+- Domain cache eviction and provenance introspection: `WowoolEngine.releaseDomain(...)`, `purgeDomains(...)`, `domainConcepts(Path)`, `nativeEngineInfo()`, `WowoolPipeline.resolvedAnalyzerFile()`, `resolvedDomainFile(int)`, `analyzerOptions()`, and `domainOptions()`.
+- Native post-analysis concept filtering (`WowoolFilter`, `engine.filter(...)`) and declarative pipeline specification parsing (`WowoolPipelineSpec.parse(...)`, `engine.createPipeline(WowoolPipelineSpec)`, `engine.pipelineFromSpec(String)`).
+- Executable Java example [MorphologyAndDiagnostics.java](docs/examples/MorphologyAndDiagnostics.java).
+
+### Changed
+
+- `WowoolDocument.tokensByLemma`, `hasLemma`, `tokensByPos`, and `hasPos` now match across all retained morphological readings in `TokenSpan.morphology()`.
+- Native string marshaling in `WowoolNative` explicitly enforces `StandardCharsets.UTF_8`.
+- `WowoolPipeline.create` uses a confined `Arena` for transient initialization buffers instead of retaining them in the engine's shared arena.
+- New immutable model records (`InternalConceptSpan`, `InternalTrace`, `ProfileReport`, `RuleProfileEntry`, `SentenceSpan`) defensively copy incoming maps.
+- `WowoolEngine.purgeDomains(Integer, Integer)` rejects negative retention limits with `IllegalArgumentException`.
+
+### Fixed
+
+- Fixed `TokenSpan.stem()` previously reading morphological property tags (`morph[2]`) instead of the stem/lemma; morphological property tags are now exposed via `TokenSpan.morphProperties()` and `Morpheme.properties()`.
+- Intermediate native result handles are now decremented when a domain or filter stage returns a new native pointer.
+- Serialized `WowoolFilter` operations and `close()` with a lock to prevent concurrent use-after-free.
+
+### Upgrade notes
+
+- Backwards-compatible constructors preserve existing 2.2.0 signatures on `TokenSpan`, `EntitySpan`, `SentenceSpan`, and `WowoolDocument`.
+- Callers using canonical record constructors or Java record deconstruction patterns on those records must account for the added components.
+- Callers relying on `TokenSpan.stem()` returning property strings such as `"compound"` or `"guesser"` should migrate to `TokenSpan.morphProperties()`.
+- Applications adopting new 2.3.0 classes or methods require their matching previous application build when reverting to `2.2.0`.
+
+---
+
 ## [2.2.0] - 2026-12-13
 
 [Compare v2.1.1 with v2.2.0](https://github.com/rikdoclo/wowool-java-sdk/compare/v2.1.1...v2.2.0) · [Upgrade and rollback](docs/RELEASES.md)

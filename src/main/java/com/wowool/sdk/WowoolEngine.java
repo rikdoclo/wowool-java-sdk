@@ -16,24 +16,35 @@
 
 package com.wowool.sdk;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.wowool.sdk.internal.ffi.WowoolNative;
 import com.wowool.sdk.internal.ffi.WowoolPaths;
+import com.wowool.sdk.internal.json.WowoolJsonParser;
 
+import java.io.IOException;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Primary entry point for the native Wowool C++ Engine via Project Panama (JEP
  * 454). Manages the native engine instance and serves as a factory for
- * {@link WowoolPipeline}s, {@link LanguageIdentifier}s, and
- * {@link DomainCompiler}s. Implements {@link AutoCloseable} for deterministic
- * native memory management.
+ * {@link WowoolPipeline}s, {@link WowoolPipelinePool}s, {@link WowoolFilter}s,
+ * {@link LanguageIdentifier}s, and {@link DomainCompiler}s. Implements
+ * {@link AutoCloseable} for deterministic native memory management.
  */
 public final class WowoolEngine implements AutoCloseable {
+
+    private static final ObjectMapper MAPPER = new ObjectMapper();
 
     private final WowoolConfig config;
     private final Arena engineArena;
@@ -92,12 +103,109 @@ public final class WowoolEngine implements AutoCloseable {
     }
 
     /**
+     * Creates an analysis pipeline with custom {@link AnalyzerOptions} (e.g.,
+     * {@link AnalyzerOptions#allReadings()} or
+     * {@link AnalyzerOptions#withProfiler()}).
+     *
+     * @param language
+     *            Language name
+     * @param analyzerOptions
+     *            Analyzer configuration options
+     * @param domains
+     *            Optional domain names or {@code .dom} paths
+     * @return A configured {@link WowoolPipeline}
+     * @since 2.3.0
+     */
+    public WowoolPipeline pipeline(String language, AnalyzerOptions analyzerOptions, String... domains) {
+        return createPipeline(language, analyzerOptions, Arrays.asList(domains), DomainOptions.defaults(), null);
+    }
+
+    /**
      * Creates an analysis pipeline with a list of domains.
      */
     public WowoolPipeline createPipeline(String language, List<String> domains) {
-        ensureOpen();
+        return createPipeline(language, AnalyzerOptions.defaults(), domains, DomainOptions.defaults(), null);
+    }
 
-        java.util.Optional<Path> langFileOpt = WowoolPaths.resolveLanguageFile(config.wowoolRoot(), language);
+    /**
+     * Creates an analysis pipeline with explicit {@link AnalyzerOptions} and
+     * {@link DomainOptions}.
+     *
+     * @param language
+     *            Language name
+     * @param analyzerOptions
+     *            Analyzer options
+     * @param domains
+     *            Domain list
+     * @param domainOptions
+     *            Domain loading options
+     * @return Configured {@link WowoolPipeline}
+     * @since 2.3.0
+     */
+    public WowoolPipeline createPipeline(String language, AnalyzerOptions analyzerOptions, List<String> domains,
+            DomainOptions domainOptions) {
+        return createPipeline(language, analyzerOptions, domains, domainOptions, null);
+    }
+
+    /**
+     * Creates an analysis pipeline with explicit {@link AnalyzerOptions},
+     * {@link DomainOptions}, and an optional native {@link WowoolFilter}.
+     *
+     * @param language
+     *            Language name
+     * @param analyzerOptions
+     *            Analyzer options
+     * @param domains
+     *            Domain list
+     * @param domainOptions
+     *            Domain loading options
+     * @param postFilter
+     *            Optional native concept filter. The caller retains ownership and
+     *            must keep it open for the lifetime of any pipeline using it.
+     * @return Configured {@link WowoolPipeline}
+     * @since 2.3.0
+     */
+    public WowoolPipeline createPipeline(String language, AnalyzerOptions analyzerOptions, List<String> domains,
+            DomainOptions domainOptions, WowoolFilter postFilter) {
+        ensureOpen();
+        Path langFile = resolveOrInstallLanguage(language);
+        return WowoolPipeline.create(this, langFile, analyzerOptions, domains, domainOptions, postFilter);
+    }
+
+    /**
+     * Instantiates a {@link WowoolPipeline} from a parsed
+     * {@link WowoolPipelineSpec}.
+     *
+     * @param spec
+     *            Parsed pipeline specification
+     * @return Configured {@link WowoolPipeline}
+     * @since 2.3.0
+     */
+    public WowoolPipeline createPipeline(WowoolPipelineSpec spec) {
+        Objects.requireNonNull(spec, "spec must not be null");
+        DomainOptions domOpts = spec.analyzerOptions().profiler()
+                ? DomainOptions.withProfiler()
+                : DomainOptions.defaults();
+        return createPipeline(spec.language(), spec.analyzerOptions(), spec.domains(), domOpts, null);
+    }
+
+    /**
+     * Parses a CLI-style Wowool pipeline expression (e.g.,
+     * {@code "dutch(disambiguate=false,hmm=false),entity"}) and immediately
+     * instantiates the corresponding {@link WowoolPipeline}.
+     *
+     * @param spec
+     *            Pipeline specification string
+     * @return Configured {@link WowoolPipeline}
+     * @since 2.3.0
+     */
+    public WowoolPipeline pipelineFromSpec(String spec) {
+        ensureOpen();
+        return createPipeline(WowoolPipelineSpec.parse(spec));
+    }
+
+    private Path resolveOrInstallLanguage(String language) {
+        Optional<Path> langFileOpt = WowoolPaths.resolveLanguageFile(config.wowoolRoot(), language);
         if (langFileOpt.isEmpty()) {
             boolean autoInstall = Boolean.parseBoolean(System.getProperty("wowool.auto.install",
                     System.getenv().getOrDefault("WOWOOL_AUTO_INSTALL", "true")));
@@ -113,11 +221,9 @@ public final class WowoolEngine implements AutoCloseable {
             }
         }
 
-        Path langFile = langFileOpt.orElseThrow(
+        return langFileOpt.orElseThrow(
                 () -> new WowoolException("Language file for '" + language + "' not found under " + config.wowoolRoot()
                         + ". Probed directories: " + WowoolPaths.getModelSearchDirectories(config.wowoolRoot())));
-
-        return WowoolPipeline.create(this, langFile, domains);
     }
 
     /**
@@ -162,6 +268,24 @@ public final class WowoolEngine implements AutoCloseable {
     }
 
     /**
+     * Creates a pooled pipeline instance with custom {@link AnalyzerOptions}.
+     *
+     * @param language
+     *            Language name
+     * @param capacity
+     *            Pool capacity
+     * @param analyzerOptions
+     *            Analyzer options
+     * @param domains
+     *            Optional domains
+     * @return A thread-safe {@link WowoolPipelinePool}
+     * @since 2.3.0
+     */
+    public WowoolPipelinePool pool(String language, int capacity, AnalyzerOptions analyzerOptions, String... domains) {
+        return createPool(language, capacity, analyzerOptions, Arrays.asList(domains), DomainOptions.defaults());
+    }
+
+    /**
      * Creates a pooled pipeline instance for high-throughput multi-threaded
      * concurrent analysis.
      *
@@ -176,6 +300,171 @@ public final class WowoolEngine implements AutoCloseable {
     public WowoolPipelinePool createPool(String language, int capacity, List<String> domains) {
         ensureOpen();
         return new WowoolPipelinePool(this, language, capacity, domains);
+    }
+
+    /**
+     * Creates a pooled pipeline instance with custom {@link AnalyzerOptions} and
+     * {@link DomainOptions}.
+     *
+     * @param language
+     *            Language name
+     * @param capacity
+     *            Pool capacity
+     * @param analyzerOptions
+     *            Analyzer options
+     * @param domains
+     *            Domains to cascade
+     * @param domainOptions
+     *            Domain loading options
+     * @return A thread-safe {@link WowoolPipelinePool}
+     * @since 2.3.0
+     */
+    public WowoolPipelinePool createPool(String language, int capacity, AnalyzerOptions analyzerOptions,
+            List<String> domains, DomainOptions domainOptions) {
+        ensureOpen();
+        return new WowoolPipelinePool(this, language, capacity, analyzerOptions, domains, domainOptions);
+    }
+
+    /**
+     * Creates a native post-analysis concept filter ({@code tir_api_create_filter})
+     * retaining only the specified concept URIs.
+     *
+     * @param allowedConcepts
+     *            Concept URIs to retain
+     * @return Configured {@link WowoolFilter}
+     * @since 2.3.0
+     */
+    public WowoolFilter filter(String... allowedConcepts) {
+        ensureOpen();
+        return WowoolFilter.of(this, allowedConcepts);
+    }
+
+    /**
+     * Creates a native post-analysis concept filter ({@code tir_api_create_filter})
+     * retaining only the specified concept URIs.
+     *
+     * @param allowedConcepts
+     *            Concept URIs to retain
+     * @return Configured {@link WowoolFilter}
+     * @since 2.3.0
+     */
+    public WowoolFilter filter(Collection<String> allowedConcepts) {
+        ensureOpen();
+        return WowoolFilter.of(this, allowedConcepts);
+    }
+
+    /**
+     * Evicts a specific domain from the native engine's internal
+     * {@code DomainStore} cache ({@code tir_api_engine_release_domain}) so that a
+     * recompiled {@code .dom} binary at the same path is loaded freshly on the next
+     * pipeline initialization.
+     *
+     * @param domainNameOrPath
+     *            Domain name or {@code .dom} file path
+     * @since 2.3.0
+     */
+    public void releaseDomain(String domainNameOrPath) {
+        ensureOpen();
+        if (domainNameOrPath == null || domainNameOrPath.isBlank()) {
+            throw new IllegalArgumentException("domainNameOrPath must not be null or blank.");
+        }
+        try (Arena callArena = Arena.ofConfined()) {
+            MemorySegment exInfo = WowoolNative.allocateExceptionInfo(callArena);
+            WowoolNative.releaseDomain(enginePtr, domainNameOrPath, callArena, exInfo);
+        }
+    }
+
+    /**
+     * Evicts a specific {@code .dom} file path from the native engine's internal
+     * {@code DomainStore} cache ({@code tir_api_engine_release_domain}).
+     *
+     * @param domainFile
+     *            Path to the {@code .dom} file
+     * @since 2.3.0
+     */
+    public void releaseDomain(Path domainFile) {
+        Objects.requireNonNull(domainFile, "domainFile must not be null");
+        releaseDomain(domainFile.toAbsolutePath().normalize().toString());
+    }
+
+    /**
+     * Purges all cached domains from the native engine's internal
+     * {@code DomainStore} ({@code tir_api_engine_purge_domains}).
+     *
+     * @since 2.3.0
+     */
+    public void purgeDomains() {
+        purgeDomains(null, null);
+    }
+
+    /**
+     * Purges cached domains from the native engine's internal {@code DomainStore}
+     * according to retention limits ({@code tir_api_engine_purge_domains}).
+     *
+     * @param keepCount
+     *            Optional maximum number of domains to retain ({@code null} to
+     *            omit)
+     * @param maxIdleSeconds
+     *            Optional maximum idle lifetime in seconds ({@code null} to omit)
+     * @since 2.3.0
+     */
+    public void purgeDomains(Integer keepCount, Integer maxIdleSeconds) {
+        ensureOpen();
+        if (keepCount != null && keepCount < 0) {
+            throw new IllegalArgumentException("keepCount must be >= 0, got: " + keepCount);
+        }
+        if (maxIdleSeconds != null && maxIdleSeconds < 0) {
+            throw new IllegalArgumentException("maxIdleSeconds must be >= 0, got: " + maxIdleSeconds);
+        }
+        String optsJson;
+        if (keepCount == null && maxIdleSeconds == null) {
+            optsJson = "{}";
+        } else {
+            Map<String, Object> opts = new LinkedHashMap<>();
+            if (keepCount != null) {
+                opts.put("nrof_domains", keepCount);
+            }
+            if (maxIdleSeconds != null) {
+                opts.put("life_time", maxIdleSeconds);
+            }
+            try {
+                optsJson = MAPPER.writeValueAsString(opts);
+            } catch (IOException e) {
+                throw new WowoolException("Failed to serialize purge options: " + e.getMessage(), e);
+            }
+        }
+        try (Arena callArena = Arena.ofConfined()) {
+            MemorySegment exInfo = WowoolNative.allocateExceptionInfo(callArena);
+            WowoolNative.purgeDomains(enginePtr, optsJson, callArena, exInfo);
+        }
+    }
+
+    /**
+     * Inspects a binary {@code .dom} file directly via
+     * {@code tir_api_get_domain_concepts} and returns its sorted list of exported
+     * public concept URIs without instantiating a pipeline.
+     *
+     * @param domFile
+     *            Path to the {@code .dom} file
+     * @return Immutable list of exported concept URIs
+     * @since 2.3.0
+     */
+    public List<String> domainConcepts(Path domFile) {
+        ensureOpen();
+        Objects.requireNonNull(domFile, "domFile must not be null");
+        Path normalized = domFile.toAbsolutePath().normalize();
+        if (!Files.exists(normalized)) {
+            throw new WowoolException("Domain file does not exist: " + normalized);
+        }
+        try (Arena callArena = Arena.ofConfined()) {
+            MemorySegment exInfo = WowoolNative.allocateExceptionInfo(callArena);
+            String json = WowoolNative.getDomainConceptsJson(normalized.toString(), callArena, exInfo);
+            try {
+                return WowoolJsonParser.parseStringList(json);
+            } catch (IOException e) {
+                throw new WowoolException("Failed to parse domain concepts JSON: " + e.getMessage(), e);
+            }
+        }
     }
 
     /**
@@ -206,6 +495,17 @@ public final class WowoolEngine implements AutoCloseable {
             MemorySegment exInfo = WowoolNative.allocateExceptionInfo(callArena);
             return WowoolNative.getEngineInfo(enginePtr, callArena, exInfo);
         }
+    }
+
+    /**
+     * Alias for {@link #info()} exposing native C++ SDK version and runtime paths
+     * ({@code tir_api_engine_info}).
+     *
+     * @return Native engine metadata JSON
+     * @since 2.3.0
+     */
+    public String nativeEngineInfo() {
+        return info();
     }
 
     /**

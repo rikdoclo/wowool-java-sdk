@@ -16,10 +16,9 @@
 
 package com.wowool.sdk;
 
-import com.wowool.sdk.internal.ffi.WowoolNative;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-
+import com.wowool.sdk.internal.ffi.WowoolNative;
 import com.wowool.sdk.rule.RuleSet;
 import com.wowool.sdk.rule.WowoolRule;
 
@@ -27,6 +26,7 @@ import java.io.IOException;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -35,11 +35,14 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.UUID;
 import java.util.stream.Collectors;
 
 /**
  * Compiles Wowool rule source code (.wow / .woc) directly from Java into binary
- * domain files (.dom) using the native compiler.
+ * domain files (.dom) or validates candidate rule syntax in-memory using the
+ * native compiler ({@code tir_api_compile_domain}).
  */
 public final class DomainCompiler {
 
@@ -64,7 +67,59 @@ public final class DomainCompiler {
      * @return {@link CompilationResult} containing status and compiler diagnostics
      */
     public CompilationResult compileSource(String source, Path outputFile, String language) {
-        return compile(source, Collections.emptyList(), outputFile, language, false, true);
+        return compile(source, Collections.emptyList(), outputFile, language, CompilerOptions.defaults());
+    }
+
+    /**
+     * Compiles inline Wowool rule source code using explicit
+     * {@link CompilerOptions}.
+     *
+     * @param source
+     *            Wowool rule source code
+     * @param outputFile
+     *            Target binary domain file (.dom)
+     * @param language
+     *            Base language
+     * @param options
+     *            Compiler options
+     * @return {@link CompilationResult}
+     * @since 2.3.0
+     */
+    public CompilationResult compileSource(String source, Path outputFile, String language, CompilerOptions options) {
+        return compile(source, Collections.emptyList(), outputFile, language, options);
+    }
+
+    /**
+     * Performs fast in-memory syntax and semantic validation of Wowool rule source
+     * code ({@code parse_only=true}) without writing any {@code .dom} binary to
+     * disk.
+     *
+     * @param source
+     *            Candidate Wowool DSL source code
+     * @param language
+     *            Base language (e.g., "dutch", "english")
+     * @return {@link CompilationResult} with {@code outputFile == null} and full
+     *         compiler diagnostics
+     * @since 2.3.0
+     */
+    public CompilationResult validateSource(String source, String language) {
+        if (source == null || source.isBlank()) {
+            throw new IllegalArgumentException("source must not be null or blank.");
+        }
+        Path tmpDir = Path.of(System.getProperty("java.io.tmpdir", "/tmp"));
+        Path virtualTarget = tmpDir.resolve("wowool_validate_" + UUID.randomUUID() + ".dom");
+        try {
+            CompilationResult res = compile(source, Collections.emptyList(), virtualTarget, language,
+                    CompilerOptions.parseOnlyOption());
+            return new CompilationResult(res.success(), null, res.diagnostics(), res.rawJson());
+        } finally {
+            try {
+                Files.deleteIfExists(virtualTarget);
+                Files.deleteIfExists(Path.of(virtualTarget.toString() + "_inc"));
+                Files.deleteIfExists(Path.of(virtualTarget.toString() + "_info"));
+            } catch (IOException ignored) {
+            }
+        }
     }
 
     /**
@@ -80,7 +135,7 @@ public final class DomainCompiler {
      * @return {@link CompilationResult} containing status and compiler diagnostics
      */
     public CompilationResult compileFiles(List<Path> inputFiles, Path outputFile, String language) {
-        return compile(null, inputFiles, outputFile, language, false, true);
+        return compile(null, inputFiles, outputFile, language, CompilerOptions.defaults());
     }
 
     /**
@@ -184,14 +239,56 @@ public final class DomainCompiler {
      */
     public CompilationResult compile(String source, List<Path> inputFiles, Path outputFile, String language,
             boolean strict, boolean force) {
+        CompilerOptions options = CompilerOptions.builder().strict(strict).force(force).build();
+        return compile(source, inputFiles, outputFile, language, options);
+    }
+
+    /**
+     * Full compilation method supporting rich {@link CompilerOptions} including
+     * {@code parseOnly}, {@code unitTest}, {@code disablePluginCalls}, and
+     * {@code threads}.
+     *
+     * @param source
+     *            Optional inline rule source
+     * @param inputFiles
+     *            Optional list of input {@code .wow} files
+     * @param outputFile
+     *            Target {@code .dom} path
+     * @param language
+     *            Optional language name
+     * @param options
+     *            Compiler configuration options
+     * @return {@link CompilationResult}
+     * @since 2.3.0
+     */
+    public CompilationResult compile(String source, List<Path> inputFiles, Path outputFile, String language,
+            CompilerOptions options) {
+        // Ensure parent engine is still open
+        engine.nativePointer();
         if (outputFile == null) {
             throw new IllegalArgumentException("outputFile must not be null.");
         }
+        Objects.requireNonNull(options, "options must not be null.");
 
         Map<String, String> opts = new LinkedHashMap<>();
         opts.put("output_file", outputFile.toAbsolutePath().normalize().toString());
-        opts.put("strict", String.valueOf(strict));
-        opts.put("force", String.valueOf(force));
+        opts.put("strict", String.valueOf(options.strict()));
+        opts.put("force", String.valueOf(options.force()));
+        if (options.parseOnly()) {
+            opts.put("parse_only", "true");
+        }
+        if (options.unitTest()) {
+            opts.put("unit_test", "true");
+        }
+        if (options.disablePluginCalls()) {
+            opts.put("disable_plugin_calls", "true");
+        }
+        if (options.threads() != 4) {
+            opts.put("threads", String.valueOf(options.threads()));
+        }
+        if (options.ignoreCodes() != 0) {
+            opts.put("ignore_codes", String.valueOf(options.ignoreCodes()));
+        }
 
         if (language != null && !language.isBlank()) {
             opts.put("language", language);

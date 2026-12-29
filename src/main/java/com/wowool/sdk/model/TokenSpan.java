@@ -18,33 +18,69 @@ package com.wowool.sdk.model;
 
 import java.util.Collections;
 import java.util.List;
+import java.util.Optional;
 
 /**
- * Represents an individual word/punctuation token with linguistic annotations.
+ * Represents an individual word/punctuation token with dual UTF-16/UTF-8
+ * offsets, token flags, and lossless morphological readings (including
+ * recursive compound decompositions).
  *
  * @param literal
  *            The raw textual representation of the token
  * @param lemma
- *            The dictionary base form (lemma)
+ *            The primary dictionary base form (lemma)
  * @param pos
- *            The Part-of-Speech tag (e.g., "V-Pres", "Prop-Std", "Noun-SG")
+ *            The primary Part-of-Speech tag (e.g., "V-Pres", "Prop-Std",
+ *            "Nn-Sg")
  * @param stem
- *            Optional morphological stem
+ *            Primary morphological stem (aligned with {@code lemma}; use
+ *            {@link #morphProperties()} for morphological property tags)
  * @param beginOffset
- *            Character start offset within the document
+ *            UTF-16 character start offset within the document (inclusive)
  * @param endOffset
- *            Character end offset within the document
+ *            UTF-16 character end offset within the document (exclusive)
+ * @param beginByteOffset
+ *            UTF-8 byte start offset within the document (inclusive)
+ * @param endByteOffset
+ *            UTF-8 byte end offset within the document (exclusive)
  * @param flags
- *            Linguistic flags (e.g., "init-cap", "init-token")
+ *            Token-level orthographic/tokenizer flags (e.g., "init-cap",
+ *            "init-token")
+ * @param morphology
+ *            All preserved morphological readings (including compound trees)
  */
 public record TokenSpan(String literal, String lemma, String pos, String stem, int beginOffset, int endOffset,
-        List<String> flags) implements Annotation {
+        int beginByteOffset, int endByteOffset, List<String> flags, List<Morpheme> morphology) implements Annotation {
+
     public TokenSpan {
-        if (flags == null) {
-            flags = Collections.emptyList();
-        } else {
-            flags = Collections.unmodifiableList(flags);
-        }
+        flags = (flags == null) ? Collections.emptyList() : Collections.unmodifiableList(flags);
+        morphology = (morphology == null) ? Collections.emptyList() : List.copyOf(morphology);
+    }
+
+    /**
+     * Backwards-compatible constructor preserving the 2.2.0 signature.
+     *
+     * @param literal
+     *            Raw token text
+     * @param lemma
+     *            Primary lemma
+     * @param pos
+     *            Primary POS tag
+     * @param stem
+     *            Primary stem
+     * @param beginOffset
+     *            Character start offset
+     * @param endOffset
+     *            Character end offset
+     * @param flags
+     *            Token flags
+     */
+    public TokenSpan(String literal, String lemma, String pos, String stem, int beginOffset, int endOffset,
+            List<String> flags) {
+        this(literal, lemma, pos, stem, beginOffset, endOffset, beginOffset, endOffset, flags,
+                (lemma != null || pos != null)
+                        ? List.of(new Morpheme(lemma != null ? lemma : "", pos, List.of(), List.of()))
+                        : List.of());
     }
 
     /**
@@ -65,5 +101,58 @@ public record TokenSpan(String literal, String lemma, String pos, String stem, i
      */
     public boolean hasFlag(String flag) {
         return flags.contains(flag);
+    }
+
+    /**
+     * Returns the primary (first) morphological reading if present.
+     *
+     * @return Optional primary {@link Morpheme}
+     * @since 2.3.0
+     */
+    public Optional<Morpheme> primaryMorpheme() {
+        return morphology.isEmpty() ? Optional.empty() : Optional.of(morphology.getFirst());
+    }
+
+    /**
+     * Returns the morphological property tags of the primary reading (e.g.,
+     * {@code "compound"}, {@code "guesser"}, {@code "giv"}, {@code "fam"}).
+     *
+     * @return Immutable list of morphological properties
+     * @since 2.3.0
+     */
+    public List<String> morphProperties() {
+        return morphology.isEmpty() ? List.of() : morphology.getFirst().properties();
+    }
+
+    /**
+     * Returns the compound decomposition sub-morphemes of the primary reading, or
+     * an empty list for simplex tokens.
+     *
+     * @return Immutable list of compound components
+     * @since 2.3.0
+     */
+    public List<Morpheme> components() {
+        return morphology.isEmpty() ? List.of() : morphology.getFirst().components();
+    }
+
+    /**
+     * Checks whether the primary reading of this token is a decomposed compound.
+     *
+     * @return {@code true} if compound
+     * @since 2.3.0
+     */
+    public boolean isCompound() {
+        return !morphology.isEmpty() && morphology.getFirst().isCompound();
+    }
+
+    /**
+     * Checks whether multiple morphological readings were retained on this token
+     * (e.g., when POS/HMM disambiguation is disabled).
+     *
+     * @return {@code true} if {@code morphology.size() > 1}
+     * @since 2.3.0
+     */
+    public boolean isAmbiguous() {
+        return morphology.size() > 1;
     }
 }

@@ -27,26 +27,55 @@ package com.wowool.sdk.model;
 public sealed interface Annotation permits TokenSpan, EntitySpan, SentenceSpan {
 
     /**
-     * Start character index (inclusive, 0-based) within the analyzed document.
+     * Start UTF-16 character index (inclusive, 0-based) within the analyzed
+     * document.
      *
      * @return Begin character offset
      */
     int beginOffset();
 
     /**
-     * End character index (exclusive, 0-based) within the analyzed document.
+     * End UTF-16 character index (exclusive, 0-based) within the analyzed document.
      *
      * @return End character offset
      */
     int endOffset();
 
     /**
-     * Length in characters of this annotation span.
+     * Start UTF-8 byte index (inclusive, 0-based) within the UTF-8 encoded document
+     * as emitted by the native Wowool C++ engine.
+     *
+     * @return Begin UTF-8 byte offset
+     * @since 2.3.0
+     */
+    int beginByteOffset();
+
+    /**
+     * End UTF-8 byte index (exclusive, 0-based) within the UTF-8 encoded document
+     * as emitted by the native Wowool C++ engine.
+     *
+     * @return End UTF-8 byte offset
+     * @since 2.3.0
+     */
+    int endByteOffset();
+
+    /**
+     * Length in UTF-16 characters of this annotation span.
      *
      * @return Character length
      */
     default int length() {
         return endOffset() - beginOffset();
+    }
+
+    /**
+     * Length in UTF-8 bytes of this annotation span.
+     *
+     * @return UTF-8 byte length
+     * @since 2.3.0
+     */
+    default int byteLength() {
+        return endByteOffset() - beginByteOffset();
     }
 
     /**

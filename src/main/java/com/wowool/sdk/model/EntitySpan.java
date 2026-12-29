@@ -23,7 +23,7 @@ import java.util.Optional;
 
 /**
  * Represents an extracted linguistic entity or semantic concept within a
- * document.
+ * document, carrying both UTF-16 character offsets and UTF-8 byte offsets.
  *
  * @param uri
  *            The concept URI/type identifier (e.g., "Person", "City",
@@ -32,20 +32,43 @@ import java.util.Optional;
  *            The raw textual representation in the document matching this
  *            concept
  * @param beginOffset
- *            Character start offset within the document
+ *            UTF-16 character start offset within the document (inclusive)
  * @param endOffset
- *            Character end offset within the document
+ *            UTF-16 character end offset within the document (exclusive)
+ * @param beginByteOffset
+ *            UTF-8 byte start offset within the document (inclusive)
+ * @param endByteOffset
+ *            UTF-8 byte end offset within the document (exclusive)
  * @param attributes
- *            Extracted attributes (e.g. canonical value, gender, components)
+ *            Extracted attributes (e.g. canonical value, gender, abs_date)
  */
-public record EntitySpan(String uri, String literal, int beginOffset, int endOffset,
-        Map<String, Object> attributes) implements Annotation {
+public record EntitySpan(String uri, String literal, int beginOffset, int endOffset, int beginByteOffset,
+        int endByteOffset, Map<String, Object> attributes) implements Annotation {
+
     public EntitySpan {
         if (attributes == null) {
             attributes = Collections.emptyMap();
         } else {
             attributes = Collections.unmodifiableMap(attributes);
         }
+    }
+
+    /**
+     * Backwards-compatible constructor preserving the 2.2.0 signature.
+     *
+     * @param uri
+     *            Concept URI
+     * @param literal
+     *            Surface text
+     * @param beginOffset
+     *            Character start offset
+     * @param endOffset
+     *            Character end offset
+     * @param attributes
+     *            Concept attributes
+     */
+    public EntitySpan(String uri, String literal, int beginOffset, int endOffset, Map<String, Object> attributes) {
+        this(uri, literal, beginOffset, endOffset, beginOffset, endOffset, attributes);
     }
 
     /**
@@ -151,6 +174,7 @@ public record EntitySpan(String uri, String literal, int beginOffset, int endOff
     /**
      * Returns the length in characters of this entity span.
      */
+    @Override
     public int length() {
         return endOffset - beginOffset;
     }

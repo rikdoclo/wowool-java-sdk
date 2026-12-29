@@ -19,27 +19,60 @@ package com.wowool.sdk.model;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 
 /**
- * Represents a segmented sentence with associated tokens and entities.
+ * Represents a segmented sentence with dual UTF-16/UTF-8 offsets, sentence
+ * attributes (such as {@code header}), tokens, and entities.
  *
  * @param beginOffset
- *            Start offset within the document
+ *            UTF-16 character start offset within the document (inclusive)
  * @param endOffset
- *            End offset within the document
+ *            UTF-16 character end offset within the document (exclusive)
+ * @param beginByteOffset
+ *            UTF-8 byte start offset within the document (inclusive)
+ * @param endByteOffset
+ *            UTF-8 byte end offset within the document (exclusive)
  * @param text
  *            The exact sentence text
  * @param tokens
  *            Ordered list of tokens within this sentence
  * @param entities
  *            Extracted entities within this sentence
+ * @param attributes
+ *            Sentence-level attributes (e.g., {@code header})
  */
-public record SentenceSpan(int beginOffset, int endOffset, String text, List<TokenSpan> tokens,
-        List<EntitySpan> entities) implements Annotation {
+public record SentenceSpan(int beginOffset, int endOffset, int beginByteOffset, int endByteOffset, String text,
+        List<TokenSpan> tokens, List<EntitySpan> entities, Map<String, Object> attributes) implements Annotation {
+
     public SentenceSpan {
         tokens = (tokens == null) ? Collections.emptyList() : Collections.unmodifiableList(tokens);
         entities = (entities == null) ? Collections.emptyList() : Collections.unmodifiableList(entities);
+        attributes = (attributes == null || attributes.isEmpty())
+                ? Collections.emptyMap()
+                : Collections.unmodifiableMap(new LinkedHashMap<>(attributes));
+    }
+
+    /**
+     * Backwards-compatible constructor preserving the 2.2.0 signature.
+     *
+     * @param beginOffset
+     *            Character start offset
+     * @param endOffset
+     *            Character end offset
+     * @param text
+     *            Sentence text
+     * @param tokens
+     *            Sentence tokens
+     * @param entities
+     *            Sentence entities
+     */
+    public SentenceSpan(int beginOffset, int endOffset, String text, List<TokenSpan> tokens,
+            List<EntitySpan> entities) {
+        this(beginOffset, endOffset, beginOffset, endOffset, text, tokens, entities, Collections.emptyMap());
     }
 
     /**
@@ -81,6 +114,36 @@ public record SentenceSpan(int beginOffset, int endOffset, String text, List<Tok
      */
     public boolean hasEntity(String uri) {
         return entities.stream().anyMatch(e -> e.is(uri));
+    }
+
+    /**
+     * Retrieves the first string value of a sentence-level attribute if present.
+     *
+     * @param key
+     *            Attribute key
+     * @return Optional string value
+     * @since 2.3.0
+     */
+    public Optional<String> firstAttribute(String key) {
+        Object val = attributes.get(key);
+        if (val instanceof List<?> list && !list.isEmpty()) {
+            return Optional.of(String.valueOf(list.getFirst()));
+        }
+        if (val != null) {
+            return Optional.of(String.valueOf(val));
+        }
+        return Optional.empty();
+    }
+
+    /**
+     * Checks whether this sentence was flagged as a document header by the native
+     * analyzer.
+     *
+     * @return {@code true} if {@code header="true"}
+     * @since 2.3.0
+     */
+    public boolean isHeader() {
+        return firstAttribute("header").map("true"::equalsIgnoreCase).orElse(false);
     }
 
     /**

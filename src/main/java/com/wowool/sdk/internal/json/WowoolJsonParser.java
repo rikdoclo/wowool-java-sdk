@@ -16,12 +16,17 @@
 
 package com.wowool.sdk.internal.json;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.wowool.sdk.model.EntitySpan;
+import com.wowool.sdk.model.InternalConceptSpan;
+import com.wowool.sdk.model.InternalTrace;
+import com.wowool.sdk.model.Morpheme;
+import com.wowool.sdk.model.ProfileReport;
+import com.wowool.sdk.model.RuleProfileEntry;
 import com.wowool.sdk.model.SentenceSpan;
 import com.wowool.sdk.model.TokenSpan;
 import com.wowool.sdk.model.WowoolDocument;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.util.ArrayList;
@@ -30,10 +35,12 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 /**
- * High-performance JSON parser mapping the native C++ TIR output into typed
- * WowoolDocument models.
+ * High-performance JSON parser mapping the native C++ TIR output buffers into
+ * typed {@link WowoolDocument}, {@link Morpheme}, {@link InternalTrace}, and
+ * {@link ProfileReport} models.
  */
 public final class WowoolJsonParser {
 
@@ -43,7 +50,20 @@ public final class WowoolJsonParser {
     }
 
     public static WowoolDocument parse(String text, String rawJson) throws IOException {
+        return parse(text, rawJson, null, null, null, null);
+    }
+
+    public static WowoolDocument parse(String text, String rawJson, String fallbackId, String metadataJson,
+            String internalJson, String profilingJson) throws IOException {
         JsonNode root = MAPPER.readTree(rawJson);
+
+        Optional<String> docId = Optional.empty();
+        JsonNode idNode = root.get("id");
+        if (idNode != null && !idNode.isNull() && !idNode.asText().isEmpty()) {
+            docId = Optional.of(idNode.asText());
+        } else if (fallbackId != null && !fallbackId.isEmpty()) {
+            docId = Optional.of(fallbackId);
+        }
 
         String language = root.path("language").asText("unknown");
         JsonNode sentencesNode = root.path("sentences");
@@ -67,6 +87,11 @@ public final class WowoolJsonParser {
                 int sentEnd = toCharOffset(sentByteEnd, byteToChar, textCharLen);
                 String sentText = slice(text, sentBegin, sentEnd);
 
+                Map<String, Object> sentenceAttributes = new LinkedHashMap<>();
+                if (sentNode.size() > 4 && sentNode.get(4).isObject()) {
+                    sentenceAttributes.putAll(parseAttributes(sentNode.get(4)));
+                }
+
                 List<TokenSpan> sentenceTokens = new ArrayList<>();
                 List<EntitySpan> sentenceEntities = new ArrayList<>();
 
@@ -79,16 +104,16 @@ public final class WowoolJsonParser {
                         int annType = ann.get(0).asInt();
 
                         if (annType == 2 && ann.size() >= 4) {
-                            // Concept / Entity Annotation
                             int byteBegin = ann.get(1).asInt();
                             int byteEnd = ann.get(2).asInt();
                             int begin = toCharOffset(byteBegin, byteToChar, textCharLen);
                             int end = toCharOffset(byteEnd, byteToChar, textCharLen);
                             String uri = ann.get(3).asText();
 
-                            // "Sentence" concept represents the structural sentence itself; skip as an
-                            // entity
                             if ("Sentence".equalsIgnoreCase(uri)) {
+                                if (ann.size() > 4 && ann.get(4).isObject()) {
+                                    sentenceAttributes.putAll(parseAttributes(ann.get(4)));
+                                }
                                 continue;
                             }
 
@@ -98,11 +123,11 @@ public final class WowoolJsonParser {
                             }
 
                             String literal = slice(text, begin, end);
-                            EntitySpan entity = new EntitySpan(uri, literal, begin, end, attributes);
+                            EntitySpan entity = new EntitySpan(uri, literal, begin, end, byteBegin, byteEnd,
+                                    attributes);
                             sentenceEntities.add(entity);
                             allEntities.add(entity);
                         } else if (annType == 3 && ann.size() >= 4) {
-                            // Token Annotation
                             int byteBegin = ann.get(1).asInt();
                             int byteEnd = ann.get(2).asInt();
                             int begin = toCharOffset(byteBegin, byteToChar, textCharLen);
@@ -116,36 +141,233 @@ public final class WowoolJsonParser {
                                 }
                             }
 
-                            String lemma = null;
-                            String pos = null;
-                            String stem = null;
-                            if (ann.size() > 5 && ann.get(5).isArray() && !ann.get(5).isEmpty()) {
-                                JsonNode morph = ann.get(5).get(0);
-                                if (morph.isArray()) {
-                                    if (morph.size() > 0) {
-                                        lemma = morph.get(0).asText();
-                                    }
-                                    if (morph.size() > 1) {
-                                        pos = morph.get(1).asText();
-                                    }
-                                    if (morph.size() > 2 && morph.get(2).isTextual()) {
-                                        stem = morph.get(2).asText();
-                                    }
-                                }
-                            }
+                            List<Morpheme> morphology = parseMorphologyList(ann.size() > 5 ? ann.get(5) : null);
+                            String lemma = morphology.isEmpty() ? null : morphology.getFirst().lemma();
+                            String pos = morphology.isEmpty() ? null : morphology.getFirst().pos();
+                            String stem = lemma;
 
-                            TokenSpan token = new TokenSpan(literal, lemma, pos, stem, begin, end, flags);
+                            TokenSpan token = new TokenSpan(literal, lemma, pos, stem, begin, end, byteBegin, byteEnd,
+                                    flags, morphology);
                             sentenceTokens.add(token);
                             allTokens.add(token);
                         }
                     }
                 }
 
-                sentences.add(new SentenceSpan(sentBegin, sentEnd, sentText, sentenceTokens, sentenceEntities));
+                Map<String, Object> finalSentAttrs = sentenceAttributes.isEmpty()
+                        ? Collections.emptyMap()
+                        : Collections.unmodifiableMap(sentenceAttributes);
+                sentences.add(new SentenceSpan(sentBegin, sentEnd, sentByteBegin, sentByteEnd, sentText, sentenceTokens,
+                        sentenceEntities, finalSentAttrs));
             }
         }
 
-        return new WowoolDocument(text, language, sentences, allEntities, allTokens, rawJson);
+        Optional<String> optMeta = (metadataJson == null || metadataJson.isBlank())
+                ? Optional.empty()
+                : Optional.of(metadataJson);
+        Optional<String> optInternalJson = (internalJson == null || internalJson.isBlank())
+                ? Optional.empty()
+                : Optional.of(internalJson);
+        Optional<String> optProfJson = (profilingJson == null || profilingJson.isBlank())
+                ? Optional.empty()
+                : Optional.of(profilingJson);
+
+        Optional<InternalTrace> optTrace = optInternalJson.isPresent()
+                ? Optional.of(parseInternalTrace(text, internalJson, byteToChar))
+                : Optional.empty();
+        Optional<ProfileReport> optProfile = optProfJson.isPresent()
+                ? Optional.of(parseProfileReport(profilingJson))
+                : Optional.empty();
+
+        return new WowoolDocument(text, language, sentences, allEntities, allTokens, rawJson, docId, optMeta,
+                optInternalJson, optProfJson, optTrace, optProfile);
+    }
+
+    public static InternalTrace parseInternalTrace(String text, String internalJson) throws IOException {
+        return parseInternalTrace(text, internalJson, buildByteToCharMap(text));
+    }
+
+    private static InternalTrace parseInternalTrace(String text, String internalJson, int[] byteToChar)
+            throws IOException {
+        JsonNode root = MAPPER.readTree(internalJson);
+        int textCharLen = text != null ? text.length() : 0;
+
+        List<InternalConceptSpan> concepts = new ArrayList<>();
+        JsonNode sentencesNode = root.path("sentences");
+        if (sentencesNode.isArray()) {
+            for (JsonNode sentNode : sentencesNode) {
+                if (!sentNode.isArray() || sentNode.size() < 4) {
+                    continue;
+                }
+                JsonNode annotationsNode = sentNode.get(3);
+                if (!annotationsNode.isArray()) {
+                    continue;
+                }
+                for (JsonNode ann : annotationsNode) {
+                    if (!ann.isArray() || ann.size() < 4 || ann.get(0).asInt() != 2) {
+                        continue;
+                    }
+                    int byteBegin = ann.get(1).asInt();
+                    int byteEnd = ann.get(2).asInt();
+                    int begin = toCharOffset(byteBegin, byteToChar, textCharLen);
+                    int end = toCharOffset(byteEnd, byteToChar, textCharLen);
+                    String uri = ann.get(3).asText();
+                    String literal = slice(text, begin, end);
+
+                    Map<String, Object> attrs = (ann.size() > 4 && ann.get(4).isObject())
+                            ? parseAttributes(ann.get(4))
+                            : Collections.emptyMap();
+
+                    boolean deleted = false;
+                    boolean filtered = false;
+                    boolean imported = false;
+                    if (ann.size() > 5 && ann.get(5).isObject()) {
+                        JsonNode statusNode = ann.get(5);
+                        deleted = isFlagTrue(statusNode.get("deleted"));
+                        filtered = isFlagTrue(statusNode.get("filtered"));
+                        imported = isFlagTrue(statusNode.get("import"));
+                    }
+
+                    concepts.add(new InternalConceptSpan(uri, literal, begin, end, byteBegin, byteEnd, attrs, deleted,
+                            filtered, imported));
+                }
+            }
+        }
+
+        Map<String, String> streams = new LinkedHashMap<>();
+        JsonNode streamsNode = root.path("streams");
+        if (streamsNode.isArray()) {
+            for (JsonNode streamObj : streamsNode) {
+                if (streamObj.isObject()) {
+                    String type = streamObj.path("type").asText("");
+                    String streamText = streamObj.path("text").asText("");
+                    if (!type.isEmpty()) {
+                        streams.put(type, streamText);
+                    }
+                }
+            }
+        }
+
+        return new InternalTrace(concepts, streams);
+    }
+
+    public static ProfileReport parseProfileReport(String profilingJson) throws IOException {
+        JsonNode root = MAPPER.readTree(profilingJson);
+        JsonNode profileNode = root.path("profile");
+
+        Map<String, Object> matches = Collections.emptyMap();
+        JsonNode matchesNode = profileNode.path("matches");
+        if (matchesNode.isObject()) {
+            matches = parseAttributes(matchesNode);
+        }
+
+        List<RuleProfileEntry> entries = new ArrayList<>();
+        JsonNode filesNode = profileNode.path("rules").path("files");
+        if (filesNode.isObject()) {
+            Iterator<Map.Entry<String, JsonNode>> fileIter = filesNode.fields();
+            while (fileIter.hasNext()) {
+                Map.Entry<String, JsonNode> fileEntry = fileIter.next();
+                String sourceFile = fileEntry.getKey();
+                JsonNode locationsNode = fileEntry.getValue().path("locations");
+                if (locationsNode.isArray()) {
+                    for (JsonNode loc : locationsNode) {
+                        int line = loc.path("line").asInt(0);
+                        int triggered = loc.path("triggered").asInt(0);
+                        double nanosec = loc.path("nanosec").asDouble(0.0);
+
+                        Map<String, Integer> hits = new LinkedHashMap<>();
+                        JsonNode hitsNode = loc.path("hits");
+                        if (hitsNode.isObject()) {
+                            Iterator<Map.Entry<String, JsonNode>> hitIter = hitsNode.fields();
+                            while (hitIter.hasNext()) {
+                                Map.Entry<String, JsonNode> hitEntry = hitIter.next();
+                                int cnt = hitEntry.getValue().path("cnt").asInt(0);
+                                hits.put(hitEntry.getKey(), cnt);
+                            }
+                        }
+
+                        entries.add(new RuleProfileEntry(sourceFile, line, triggered, nanosec, hits));
+                    }
+                }
+            }
+        }
+
+        return new ProfileReport(entries, matches);
+    }
+
+    public static List<String> parseStringList(String jsonArray) throws IOException {
+        if (jsonArray == null || jsonArray.isBlank()) {
+            return List.of();
+        }
+        JsonNode root = MAPPER.readTree(jsonArray);
+        if (!root.isArray()) {
+            return List.of();
+        }
+        List<String> items = new ArrayList<>(root.size());
+        for (JsonNode item : root) {
+            if (item != null && !item.isNull()) {
+                items.add(item.asText());
+            }
+        }
+        return List.copyOf(items);
+    }
+
+    public static JsonNode readTree(String json) throws IOException {
+        return MAPPER.readTree(json);
+    }
+
+    private static List<Morpheme> parseMorphologyList(JsonNode morphListNode) {
+        if (morphListNode == null || !morphListNode.isArray() || morphListNode.isEmpty()) {
+            return List.of();
+        }
+        List<Morpheme> list = new ArrayList<>(morphListNode.size());
+        for (JsonNode morphNode : morphListNode) {
+            Morpheme m = parseMorpheme(morphNode);
+            if (m != null) {
+                list.add(m);
+            }
+        }
+        return List.copyOf(list);
+    }
+
+    private static Morpheme parseMorpheme(JsonNode morphNode) {
+        if (morphNode == null || !morphNode.isArray() || morphNode.isEmpty()) {
+            return null;
+        }
+        String lemma = morphNode.get(0).asText("");
+        String pos = morphNode.size() > 1 ? morphNode.get(1).asText("") : "";
+
+        List<String> properties = new ArrayList<>();
+        List<Morpheme> components = new ArrayList<>();
+
+        for (int i = 2; i < morphNode.size(); i++) {
+            JsonNode elem = morphNode.get(i);
+            if (elem.isTextual()) {
+                properties.add(elem.asText());
+            } else if (elem.isArray()) {
+                for (JsonNode childNode : elem) {
+                    Morpheme child = parseMorpheme(childNode);
+                    if (child != null) {
+                        components.add(child);
+                    }
+                }
+            }
+        }
+
+        return new Morpheme(lemma, pos, properties, components);
+    }
+
+    private static boolean isFlagTrue(JsonNode node) {
+        if (node == null || node.isNull()) {
+            return false;
+        }
+        if (node.isBoolean()) {
+            return node.asBoolean();
+        }
+        if (node.isArray() && !node.isEmpty()) {
+            return "true".equalsIgnoreCase(node.get(0).asText());
+        }
+        return "true".equalsIgnoreCase(node.asText());
     }
 
     /**
@@ -253,16 +475,16 @@ public final class WowoolJsonParser {
         if (node.isTextual()) {
             return node.asText();
         }
-        if (node.isNumber()) {
-            return node.numberValue();
-        }
         if (node.isBoolean()) {
             return node.asBoolean();
         }
+        if (node.isNumber()) {
+            return node.numberValue();
+        }
         if (node.isArray()) {
-            List<Object> list = new ArrayList<>(node.size());
-            for (JsonNode item : node) {
-                list.add(convertNode(item));
+            List<Object> list = new ArrayList<>();
+            for (JsonNode elem : node) {
+                list.add(convertNode(elem));
             }
             return Collections.unmodifiableList(list);
         }

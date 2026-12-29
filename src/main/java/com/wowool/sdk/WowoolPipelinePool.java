@@ -73,18 +73,43 @@ public final class WowoolPipelinePool implements AutoCloseable {
      *            List of domains to cascade
      */
     public WowoolPipelinePool(WowoolEngine engine, String language, int capacity, List<String> domains) {
+        this(engine, language, capacity, AnalyzerOptions.defaults(), domains, DomainOptions.defaults());
+    }
+
+    /**
+     * Initializes a pool of pre-warmed {@link WowoolPipeline} instances with custom
+     * {@link AnalyzerOptions} and {@link DomainOptions}.
+     *
+     * @param engine
+     *            The parent {@link WowoolEngine}
+     * @param language
+     *            Language name (e.g. "dutch", "english")
+     * @param capacity
+     *            Number of concurrent pipelines to maintain
+     * @param analyzerOptions
+     *            Analyzer configuration options
+     * @param domains
+     *            List of domains to cascade
+     * @param domainOptions
+     *            Domain loading options
+     * @since 2.3.0
+     */
+    public WowoolPipelinePool(WowoolEngine engine, String language, int capacity, AnalyzerOptions analyzerOptions,
+            List<String> domains, DomainOptions domainOptions) {
         if (capacity <= 0) {
             throw new IllegalArgumentException("Pool capacity must be at least 1, got: " + capacity);
         }
         Objects.requireNonNull(engine, "engine must not be null");
         Objects.requireNonNull(language, "language must not be null");
+        Objects.requireNonNull(analyzerOptions, "analyzerOptions must not be null");
+        Objects.requireNonNull(domainOptions, "domainOptions must not be null");
         List<String> domainList = (domains == null) ? Collections.emptyList() : List.copyOf(domains);
         this.capacity = capacity;
         this.available = new ArrayDeque<>(capacity);
 
         try {
             for (int i = 0; i < capacity; i++) {
-                WowoolPipeline pipeline = engine.createPipeline(language, domainList);
+                WowoolPipeline pipeline = engine.createPipeline(language, analyzerOptions, domainList, domainOptions);
                 available.offer(pipeline);
             }
         } catch (Throwable t) {
@@ -242,6 +267,21 @@ public final class WowoolPipelinePool implements AutoCloseable {
     }
 
     /**
+     * Analyzes text with per-document options using a borrowed pipeline from the
+     * pool.
+     *
+     * @param text
+     *            Text to analyze
+     * @param options
+     *            Per-document options
+     * @return Analyzed {@link WowoolDocument}
+     * @since 2.3.0
+     */
+    public WowoolDocument analyze(String text, DocumentOptions options) {
+        return withPipeline(pipeline -> pipeline.analyze(text, options));
+    }
+
+    /**
      * Analyzes text after waiting up to the supplied duration for a pipeline. The
      * timeout does not interrupt native analysis.
      *
@@ -259,6 +299,25 @@ public final class WowoolPipelinePool implements AutoCloseable {
     }
 
     /**
+     * Analyzes text with per-document options after waiting up to the supplied
+     * duration for a pipeline.
+     *
+     * @param text
+     *            input text
+     * @param options
+     *            per-document options
+     * @param timeout
+     *            maximum wait for a pipeline
+     * @return analyzed document
+     * @throws PipelineTimeoutException
+     *             if no pipeline is acquired in time
+     * @since 2.3.0
+     */
+    public WowoolDocument analyze(String text, DocumentOptions options, Duration timeout) {
+        return withPipeline(timeout, pipeline -> pipeline.analyze(text, options));
+    }
+
+    /**
      * Concurrently analyzes a batch with at most {@link #capacity()} virtual
      * workers per call. Input references and results are materialized in memory.
      * The returned list is unmodifiable and preserves encounter order.
@@ -268,7 +327,23 @@ public final class WowoolPipelinePool implements AutoCloseable {
      * @return Ordered list of analyzed {@link WowoolDocument}s
      */
     public List<WowoolDocument> analyzeBatch(Collection<String> texts) {
+        return analyzeBatch(texts, DocumentOptions.defaults());
+    }
+
+    /**
+     * Concurrently analyzes a batch of texts applying shared
+     * {@link DocumentOptions} across at most {@link #capacity()} virtual workers.
+     *
+     * @param texts
+     *            Collection of texts to analyze
+     * @param options
+     *            Shared per-document options
+     * @return Ordered list of analyzed {@link WowoolDocument}s
+     * @since 2.3.0
+     */
+    public List<WowoolDocument> analyzeBatch(Collection<String> texts, DocumentOptions options) {
         Objects.requireNonNull(texts, "texts must not be null");
+        DocumentOptions effectiveOpts = (options == null) ? DocumentOptions.defaults() : options;
         ensureOpen();
         if (texts.isEmpty()) {
             return Collections.emptyList();
@@ -283,7 +358,7 @@ public final class WowoolPipelinePool implements AutoCloseable {
             for (int i = 0; i < workers; i++) {
                 tasks.add(CompletableFuture.runAsync(() -> {
                     for (int index = next.getAndIncrement(); index < input.length; index = next.getAndIncrement()) {
-                        results[index] = analyze(input[index]);
+                        results[index] = analyze(input[index], effectiveOpts);
                     }
                 }, executor));
             }

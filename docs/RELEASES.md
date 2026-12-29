@@ -2,6 +2,7 @@
 
 | SDK | Source tag | Previous release | What to check |
 | --- | --- | --- | --- |
+| 2.3.0 | [v2.3.0](https://github.com/rikdoclo/wowool-java-sdk/tree/v2.3.0) | v2.2.0 | Morphology/stem migration, dual offsets, diagnostics, filter and hot-reload |
 | 2.2.0 | [v2.2.0](https://github.com/rikdoclo/wowool-java-sdk/tree/v2.2.0) | v2.1.1 | Pool saturation, timeout handling, batch order and shutdown |
 | 2.1.1 | [v2.1.1](https://github.com/rikdoclo/wowool-java-sdk/tree/v2.1.1) | v2.1.0 | Attribute output, config logs and pool ownership |
 
@@ -12,7 +13,7 @@ The [changelog](../CHANGELOG.md) covers the full difference between tags. The de
 A Git tag identifies the source. Maven publication is separate. Use a fresh checkout, Maven and JDK 22 or later. Run native checks with a configured license, engine and Dutch model including the entity domain. Keep credentials outside the checkout.
 
 ```sh
-tag=v2.2.0
+tag=v2.3.0
 git clone --branch "$tag" --depth 1 git@github.com:rikdoclo/wowool-java-sdk.git "sdk-$tag"
 cd "sdk-$tag"
 git rev-parse HEAD
@@ -28,11 +29,12 @@ From the checkout after packaging, copy runtime dependencies and run the Java so
 
 ```sh
 ./mvnw dependency:copy-dependencies -DincludeScope=runtime
-java --enable-native-access=ALL-UNNAMED -Dwowool.auto.install=false -cp "target/wowool-sdk-java-2.2.0.jar:target/dependency/*" docs/examples/RuleAttributes.java
-java --enable-native-access=ALL-UNNAMED -Dwowool.auto.install=false -cp "target/wowool-sdk-java-2.2.0.jar:target/dependency/*" docs/examples/PoolLimits.java
+java --enable-native-access=ALL-UNNAMED -Dwowool.auto.install=false -cp "target/wowool-sdk-java-2.3.0.jar:target/dependency/*" docs/examples/RuleAttributes.java
+java --enable-native-access=ALL-UNNAMED -Dwowool.auto.install=false -cp "target/wowool-sdk-java-2.3.0.jar:target/dependency/*" docs/examples/PoolLimits.java
+java --enable-native-access=ALL-UNNAMED -Dwowool.auto.install=false -cp "target/wowool-sdk-java-2.3.0.jar:target/dependency/*" docs/examples/MorphologyAndDiagnostics.java
 ```
 
-The pool example prints a busy snapshot with one timeout and a ready snapshot with one free slot. For 2.1.1, follow the instructions in [that tag's guide](https://github.com/rikdoclo/wowool-java-sdk/blob/v2.1.1/docs/RELEASES.md). Only the rule example is available there.
+The pool example prints a busy snapshot with one timeout and a ready snapshot with one free slot. The morphology example verifies compound decomposition, all-readings mode, internal Blackboard traces, native profiling, and concept filtering. For 2.1.1, follow the instructions in [that tag's guide](https://github.com/rikdoclo/wowool-java-sdk/blob/v2.1.1/docs/RELEASES.md). Only the rule example is available there.
 
 ## Source release checklist
 
@@ -42,7 +44,7 @@ The pool example prints a busy snapshot with one timeout and a ready snapshot wi
 
 ## Restore a deployment
 
-To reverse a 2.2.0 rollout, redeploy the application previously built against 2.1.1. Swapping the JAR alone can cause linkage errors in code that calls the new methods or catches `PipelineTimeoutException`.
+To reverse a 2.3.0 rollout, redeploy the application previously built against 2.2.0. Swapping the JAR alone can cause linkage or behavior mismatches in code that calls the new 2.3.0 APIs, deconstructs the updated records (`TokenSpan`, `EntitySpan`, `SentenceSpan`, `WowoolDocument`), or relies on the fixed `TokenSpan.stem()` / `morphProperties()` split.
 
 1. Retain the last working application artifact, configuration, native engine, models and compiled domains together. Test the candidate on synthetic inputs before switching traffic.
 2. On regression, stop new work and drain outstanding requests. Redeploy that complete previous set. If rebuilding, select the previous tag in a fresh directory, pin its numeric dependency version and rebuild the application from the matching revision. Restart the process.

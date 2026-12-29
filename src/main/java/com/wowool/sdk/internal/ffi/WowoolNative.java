@@ -25,6 +25,7 @@ import java.lang.foreign.MemorySegment;
 import java.lang.foreign.SymbolLookup;
 import java.lang.foreign.ValueLayout;
 import java.lang.invoke.MethodHandle;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -32,7 +33,7 @@ import java.util.stream.Stream;
 
 /**
  * Low-level Project Panama (Foreign Function &amp; Memory API - JEP 454)
- * binding to the Wowool C++ Engine native C ABI (tir_api_*).
+ * binding to the Wowool C++ Engine native C ABI ({@code tir_api_*}).
  */
 public final class WowoolNative {
 
@@ -52,6 +53,21 @@ public final class WowoolNative {
     private static MethodHandle engineLanguagesHandle;
     private static MethodHandle engineInfoHandle;
     private static MethodHandle domainInfoHandle;
+
+    // Added in 2.3.0
+    private static MethodHandle releaseDomainHandle;
+    private static MethodHandle purgeDomainsHandle;
+    private static MethodHandle getInternalJsonBufferHandle;
+    private static MethodHandle getProfilingJsonBufferHandle;
+    private static MethodHandle getMetadataJsonBufferHandle;
+    private static MethodHandle getResultIdBufferHandle;
+    private static MethodHandle domainFilenameHandle;
+    private static MethodHandle analyzeFilenameHandle;
+    private static MethodHandle getDomainConceptsHandle;
+    private static MethodHandle createFilterHandle;
+    private static MethodHandle filterProcessHandle;
+    private static MethodHandle filterInfoHandle;
+    private static MethodHandle parsePipelineHandle;
 
     private WowoolNative() {
     }
@@ -240,6 +256,61 @@ public final class WowoolNative {
             lookup.find("tir_api_domain_info").ifPresent(sym -> domainInfoHandle = linker.downcallHandle(sym,
                     FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS)));
 
+            // --- 2.3.0 Extended C-ABI symbols ---
+            lookup.find("tir_api_engine_release_domain")
+                    .ifPresent(sym -> releaseDomainHandle = linker.downcallHandle(sym, FunctionDescriptor.ofVoid(
+                            ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG, ValueLayout.ADDRESS)));
+
+            lookup.find("tir_api_engine_purge_domains")
+                    .ifPresent(sym -> purgeDomainsHandle = linker.downcallHandle(sym, FunctionDescriptor.ofVoid(
+                            ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG, ValueLayout.ADDRESS)));
+
+            lookup.find("tir_api_get_internal_result_json_buffer")
+                    .ifPresent(sym -> getInternalJsonBufferHandle = linker.downcallHandle(sym, FunctionDescriptor
+                            .of(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS)));
+
+            lookup.find("tir_api_get_profiling_json_buffer")
+                    .ifPresent(sym -> getProfilingJsonBufferHandle = linker.downcallHandle(sym, FunctionDescriptor
+                            .of(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS)));
+
+            lookup.find("tir_api_get_result_json_metadata_buffer")
+                    .ifPresent(sym -> getMetadataJsonBufferHandle = linker.downcallHandle(sym, FunctionDescriptor
+                            .of(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS)));
+
+            lookup.find("tir_api_get_result_id_buffer")
+                    .ifPresent(sym -> getResultIdBufferHandle = linker.downcallHandle(sym, FunctionDescriptor
+                            .of(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS)));
+
+            lookup.find("tir_api_domain_filename").ifPresent(
+                    sym -> domainFilenameHandle = linker.downcallHandle(sym, FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                            ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS)));
+
+            lookup.find("tir_api_analyze_filename")
+                    .ifPresent(sym -> analyzeFilenameHandle = linker.downcallHandle(sym,
+                            FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS,
+                                    ValueLayout.ADDRESS, ValueLayout.ADDRESS)));
+
+            lookup.find("tir_api_get_domain_concepts")
+                    .ifPresent(sym -> getDomainConceptsHandle = linker.downcallHandle(sym,
+                            FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS,
+                                    ValueLayout.ADDRESS, ValueLayout.ADDRESS)));
+
+            lookup.find("tir_api_create_filter")
+                    .ifPresent(sym -> createFilterHandle = linker.downcallHandle(sym, FunctionDescriptor
+                            .of(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG, ValueLayout.ADDRESS)));
+
+            lookup.find("tir_api_filter_process")
+                    .ifPresent(sym -> filterProcessHandle = linker.downcallHandle(sym, FunctionDescriptor
+                            .of(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS)));
+
+            lookup.find("tir_api_filter_info")
+                    .ifPresent(sym -> filterInfoHandle = linker.downcallHandle(sym, FunctionDescriptor
+                            .of(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS)));
+
+            lookup.find("tir_api_parse_pipeline")
+                    .ifPresent(sym -> parsePipelineHandle = linker.downcallHandle(sym, FunctionDescriptor
+                            .of(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG, ValueLayout.ADDRESS)));
+
             loaded = true;
         } catch (Throwable t) {
             throw new WowoolException("Failed to load Wowool native C++ libraries: " + t.getMessage(), t);
@@ -248,8 +319,8 @@ public final class WowoolNative {
 
     public static MemorySegment createEngine(String optionsJson, Arena arena, MemorySegment exInfo) {
         try {
-            MemorySegment optSeg = arena.allocateFrom(optionsJson);
-            long len = optionsJson.getBytes().length;
+            MemorySegment optSeg = arena.allocateFrom(optionsJson, StandardCharsets.UTF_8);
+            long len = optSeg.byteSize() - 1;
             MemorySegment ptr = (MemorySegment) getEngineHandle.invokeExact(optSeg, len, exInfo);
             checkException("tir_api_get_engine", exInfo);
             return ptr;
@@ -261,7 +332,7 @@ public final class WowoolNative {
     public static MemorySegment createAnalyzer(MemorySegment enginePtr, String optionsJson, Arena arena,
             MemorySegment exInfo) {
         try {
-            MemorySegment optSeg = arena.allocateFrom(optionsJson);
+            MemorySegment optSeg = arena.allocateFrom(optionsJson, StandardCharsets.UTF_8);
             long len = optSeg.byteSize() - 1;
             MemorySegment ptr = (MemorySegment) getAnalyzerHandle.invokeExact(enginePtr, optSeg, len, exInfo);
             checkException("tir_api_get_analyzer", exInfo);
@@ -274,8 +345,8 @@ public final class WowoolNative {
     public static MemorySegment loadDomain(MemorySegment enginePtr, String domainPath, String optionsJson, Arena arena,
             MemorySegment exInfo) {
         try {
-            MemorySegment pathSeg = arena.allocateFrom(domainPath);
-            MemorySegment optSeg = arena.allocateFrom(optionsJson);
+            MemorySegment pathSeg = arena.allocateFrom(domainPath, StandardCharsets.UTF_8);
+            MemorySegment optSeg = arena.allocateFrom(optionsJson, StandardCharsets.UTF_8);
             long len = optSeg.byteSize() - 1;
             MemorySegment ptr = (MemorySegment) loadDomainHandle.invokeExact(enginePtr, pathSeg, optSeg, len, exInfo);
             checkException("tir_api_load_domain", exInfo);
@@ -285,12 +356,37 @@ public final class WowoolNative {
         }
     }
 
+    public static void releaseDomain(MemorySegment enginePtr, String domainNameOrPath, Arena arena,
+            MemorySegment exInfo) {
+        requireHandle(releaseDomainHandle, "tir_api_engine_release_domain");
+        try {
+            MemorySegment nameSeg = arena.allocateFrom(domainNameOrPath, StandardCharsets.UTF_8);
+            long len = nameSeg.byteSize() - 1;
+            releaseDomainHandle.invokeExact(enginePtr, nameSeg, len, exInfo);
+            checkException("tir_api_engine_release_domain", exInfo);
+        } catch (Throwable t) {
+            throw rethrow(t);
+        }
+    }
+
+    public static void purgeDomains(MemorySegment enginePtr, String optionsJson, Arena arena, MemorySegment exInfo) {
+        requireHandle(purgeDomainsHandle, "tir_api_engine_purge_domains");
+        try {
+            MemorySegment optSeg = arena.allocateFrom(optionsJson, StandardCharsets.UTF_8);
+            long len = optSeg.byteSize() - 1;
+            purgeDomainsHandle.invokeExact(enginePtr, optSeg, len, exInfo);
+            checkException("tir_api_engine_purge_domains", exInfo);
+        } catch (Throwable t) {
+            throw rethrow(t);
+        }
+    }
+
     public static MemorySegment analyzeDocument(MemorySegment analyzerPtr, String text, String optionsJson, Arena arena,
             MemorySegment exInfo) {
         try {
-            MemorySegment textSeg = arena.allocateFrom(text);
+            MemorySegment textSeg = arena.allocateFrom(text, StandardCharsets.UTF_8);
             long textLen = textSeg.byteSize() - 1;
-            MemorySegment optSeg = arena.allocateFrom(optionsJson);
+            MemorySegment optSeg = arena.allocateFrom(optionsJson, StandardCharsets.UTF_8);
             long optLen = optSeg.byteSize() - 1;
             MemorySegment ptr = (MemorySegment) analyzeDocumentHandle.invokeExact(analyzerPtr, textSeg, textLen, optSeg,
                     optLen, exInfo);
@@ -312,12 +408,114 @@ public final class WowoolNative {
     }
 
     public static byte[] getResultJsonBytes(MemorySegment resultPtr, Arena arena, MemorySegment exInfo) {
+        return readSizedBuffer(getJsonBufferHandle, "tir_api_get_result_json_buffer", resultPtr, arena, exInfo);
+    }
+
+    public static byte[] getInternalResultJsonBytes(MemorySegment resultPtr, Arena arena, MemorySegment exInfo) {
+        requireHandle(getInternalJsonBufferHandle, "tir_api_get_internal_result_json_buffer");
+        return readSizedBuffer(getInternalJsonBufferHandle, "tir_api_get_internal_result_json_buffer", resultPtr, arena,
+                exInfo);
+    }
+
+    public static byte[] getProfilingJsonBytes(MemorySegment resultPtr, Arena arena, MemorySegment exInfo) {
+        requireHandle(getProfilingJsonBufferHandle, "tir_api_get_profiling_json_buffer");
+        return readSizedBuffer(getProfilingJsonBufferHandle, "tir_api_get_profiling_json_buffer", resultPtr, arena,
+                exInfo);
+    }
+
+    public static byte[] getMetadataJsonBytes(MemorySegment resultPtr, Arena arena, MemorySegment exInfo) {
+        requireHandle(getMetadataJsonBufferHandle, "tir_api_get_result_json_metadata_buffer");
+        return readSizedBuffer(getMetadataJsonBufferHandle, "tir_api_get_result_json_metadata_buffer", resultPtr, arena,
+                exInfo);
+    }
+
+    public static String getResultId(MemorySegment resultPtr, Arena arena, MemorySegment exInfo) {
+        requireHandle(getResultIdBufferHandle, "tir_api_get_result_id_buffer");
+        byte[] bytes = readSizedBuffer(getResultIdBufferHandle, "tir_api_get_result_id_buffer", resultPtr, arena,
+                exInfo);
+        return new String(bytes, StandardCharsets.UTF_8);
+    }
+
+    public static String getDomainFilename(MemorySegment domainPtr, Arena arena, MemorySegment exInfo) {
+        requireHandle(domainFilenameHandle, "tir_api_domain_filename");
+        return readFilenameBuffer(domainFilenameHandle, "tir_api_domain_filename", domainPtr, arena, exInfo);
+    }
+
+    public static String getAnalyzerFilename(MemorySegment analyzerPtr, Arena arena, MemorySegment exInfo) {
+        requireHandle(analyzeFilenameHandle, "tir_api_analyze_filename");
+        return readFilenameBuffer(analyzeFilenameHandle, "tir_api_analyze_filename", analyzerPtr, arena, exInfo);
+    }
+
+    public static String getDomainConceptsJson(String domainPath, Arena arena, MemorySegment exInfo) {
+        requireHandle(getDomainConceptsHandle, "tir_api_get_domain_concepts");
         try {
-            MemorySegment sizeSeg = arena.allocate(ValueLayout.JAVA_LONG);
-            MemorySegment jsonBuffer = (MemorySegment) getJsonBufferHandle.invokeExact(resultPtr, sizeSeg, exInfo);
-            checkException("tir_api_get_result_json_buffer", exInfo);
-            long size = sizeSeg.get(ValueLayout.JAVA_LONG, 0);
-            return jsonBuffer.reinterpret(size).toArray(ValueLayout.JAVA_BYTE);
+            MemorySegment pathSeg = arena.allocateFrom(domainPath, StandardCharsets.UTF_8);
+            int cap = 16384;
+            MemorySegment buf = arena.allocate(cap);
+            MemorySegment lenSeg = arena.allocate(ValueLayout.JAVA_INT);
+            lenSeg.set(ValueLayout.JAVA_INT, 0, cap);
+
+            int rc = (int) getDomainConceptsHandle.invokeExact(pathSeg, buf, lenSeg, exInfo);
+            checkException("tir_api_get_domain_concepts", exInfo);
+            int needed = lenSeg.get(ValueLayout.JAVA_INT, 0);
+            if (rc == 0 && needed > cap) {
+                int expanded = needed + 64;
+                buf = arena.allocate(expanded);
+                lenSeg.set(ValueLayout.JAVA_INT, 0, expanded);
+                exInfo.fill((byte) 0);
+                int retryRc = (int) getDomainConceptsHandle.invokeExact(pathSeg, buf, lenSeg, exInfo);
+                checkException("tir_api_get_domain_concepts", exInfo);
+                if (retryRc == 0) {
+                    return "[]";
+                }
+            }
+            return buf.getString(0, StandardCharsets.UTF_8);
+        } catch (Throwable t) {
+            throw rethrow(t);
+        }
+    }
+
+    public static MemorySegment createFilter(String optionsJson, Arena arena, MemorySegment exInfo) {
+        requireHandle(createFilterHandle, "tir_api_create_filter");
+        try {
+            MemorySegment optSeg = arena.allocateFrom(optionsJson, StandardCharsets.UTF_8);
+            long len = optSeg.byteSize() - 1;
+            MemorySegment ptr = (MemorySegment) createFilterHandle.invokeExact(optSeg, len, exInfo);
+            checkException("tir_api_create_filter", exInfo);
+            return ptr;
+        } catch (Throwable t) {
+            throw rethrow(t);
+        }
+    }
+
+    public static MemorySegment processFilter(MemorySegment filterPtr, MemorySegment resultPtr, MemorySegment exInfo) {
+        requireHandle(filterProcessHandle, "tir_api_filter_process");
+        try {
+            MemorySegment ptr = (MemorySegment) filterProcessHandle.invokeExact(filterPtr, resultPtr, exInfo);
+            checkException("tir_api_filter_process", exInfo);
+            return ptr;
+        } catch (Throwable t) {
+            throw rethrow(t);
+        }
+    }
+
+    public static String getFilterInfo(MemorySegment filterPtr, Arena arena, MemorySegment exInfo) {
+        requireHandle(filterInfoHandle, "tir_api_filter_info");
+        byte[] bytes = readSizedBuffer(filterInfoHandle, "tir_api_filter_info", filterPtr, arena, exInfo);
+        return bytes.length == 0 ? "{}" : new String(bytes, StandardCharsets.UTF_8);
+    }
+
+    public static String parsePipeline(String spec, Arena arena, MemorySegment exInfo) {
+        requireHandle(parsePipelineHandle, "tir_api_parse_pipeline");
+        try {
+            MemorySegment specSeg = arena.allocateFrom(spec, StandardCharsets.UTF_8);
+            long len = specSeg.byteSize() - 1;
+            MemorySegment resPtr = (MemorySegment) parsePipelineHandle.invokeExact(specSeg, len, exInfo);
+            checkException("tir_api_parse_pipeline", exInfo);
+            if (resPtr == null || resPtr.address() == 0) {
+                return "[]";
+            }
+            return resPtr.reinterpret(Long.MAX_VALUE).getString(0, StandardCharsets.UTF_8);
         } catch (Throwable t) {
             throw rethrow(t);
         }
@@ -326,7 +524,7 @@ public final class WowoolNative {
     public static MemorySegment createLid(MemorySegment enginePtr, String optionsJson, Arena arena,
             MemorySegment exInfo) {
         try {
-            MemorySegment optSeg = arena.allocateFrom(optionsJson);
+            MemorySegment optSeg = arena.allocateFrom(optionsJson, StandardCharsets.UTF_8);
             long len = optSeg.byteSize() - 1;
             MemorySegment ptr = (MemorySegment) getLidHandle.invokeExact(enginePtr, optSeg, len, exInfo);
             checkException("tir_api_get_lid_engine", exInfo);
@@ -338,7 +536,7 @@ public final class WowoolNative {
 
     public static String identifyLanguage(MemorySegment lidPtr, String text, Arena arena, MemorySegment exInfo) {
         try {
-            MemorySegment textSeg = arena.allocateFrom(text);
+            MemorySegment textSeg = arena.allocateFrom(text, StandardCharsets.UTF_8);
             long textLen = textSeg.byteSize() - 1;
             MemorySegment buf = arena.allocate(100);
             long bytes = (long) lidIdentHandle.invokeExact(lidPtr, textSeg, textLen, buf, 100L, exInfo);
@@ -347,7 +545,7 @@ public final class WowoolNative {
                 return "unknown";
             }
             long safeLen = Math.min(bytes, 100L);
-            return new String(buf.reinterpret(safeLen).toArray(ValueLayout.JAVA_BYTE)).trim();
+            return new String(buf.reinterpret(safeLen).toArray(ValueLayout.JAVA_BYTE), StandardCharsets.UTF_8).trim();
         } catch (Throwable t) {
             throw rethrow(t);
         }
@@ -356,7 +554,7 @@ public final class WowoolNative {
     public static String identifyLanguageSectionJson(MemorySegment lidPtr, String text, Arena arena,
             MemorySegment exInfo) {
         try {
-            MemorySegment textSeg = arena.allocateFrom(text);
+            MemorySegment textSeg = arena.allocateFrom(text, StandardCharsets.UTF_8);
             long textLen = textSeg.byteSize() - 1;
             MemorySegment secResPtr = (MemorySegment) lidIdentSectionHandle.invokeExact(lidPtr, textSeg, textLen,
                     exInfo);
@@ -366,7 +564,7 @@ public final class WowoolNative {
             checkException("tir_api_language_identification_section_json", exInfo);
             String json = (jsonPtr == null || jsonPtr.address() == 0)
                     ? "{}"
-                    : jsonPtr.reinterpret(Long.MAX_VALUE).getString(0);
+                    : jsonPtr.reinterpret(Long.MAX_VALUE).getString(0, StandardCharsets.UTF_8);
             decRef(secResPtr, exInfo);
             return json;
         } catch (Throwable t) {
@@ -376,14 +574,14 @@ public final class WowoolNative {
 
     public static String compileDomain(String optionsJson, Arena arena, MemorySegment exInfo) {
         try {
-            MemorySegment optSeg = arena.allocateFrom(optionsJson);
+            MemorySegment optSeg = arena.allocateFrom(optionsJson, StandardCharsets.UTF_8);
             long len = optSeg.byteSize() - 1;
             MemorySegment resPtr = (MemorySegment) compileDomainHandle.invokeExact(optSeg, len, exInfo);
             checkException("tir_api_compile_domain", exInfo);
             if (resPtr == null || resPtr.address() == 0) {
                 return "{}";
             }
-            return resPtr.reinterpret(Long.MAX_VALUE).getString(0);
+            return resPtr.reinterpret(Long.MAX_VALUE).getString(0, StandardCharsets.UTF_8);
         } catch (Throwable t) {
             throw rethrow(t);
         }
@@ -400,7 +598,7 @@ public final class WowoolNative {
             if (resPtr == null || resPtr.address() == 0) {
                 return "{}";
             }
-            return resPtr.reinterpret(Long.MAX_VALUE).getString(0);
+            return resPtr.reinterpret(Long.MAX_VALUE).getString(0, StandardCharsets.UTF_8);
         } catch (Throwable t) {
             throw rethrow(t);
         }
@@ -417,7 +615,7 @@ public final class WowoolNative {
             if (resPtr == null || resPtr.address() == 0) {
                 return "{}";
             }
-            return resPtr.reinterpret(Long.MAX_VALUE).getString(0);
+            return resPtr.reinterpret(Long.MAX_VALUE).getString(0, StandardCharsets.UTF_8);
         } catch (Throwable t) {
             throw rethrow(t);
         }
@@ -433,7 +631,7 @@ public final class WowoolNative {
             if (resPtr == null || resPtr.address() == 0) {
                 return "{}";
             }
-            return resPtr.reinterpret(Long.MAX_VALUE).getString(0);
+            return resPtr.reinterpret(Long.MAX_VALUE).getString(0, StandardCharsets.UTF_8);
         } catch (Throwable t) {
             throw rethrow(t);
         }
@@ -459,8 +657,62 @@ public final class WowoolNative {
     public static void checkException(String op, MemorySegment exInfo) {
         int exType = exInfo.get(ValueLayout.JAVA_INT, 0);
         if (exType != 0) {
-            String errorMsg = exInfo.getString(4);
+            String errorMsg = exInfo.getString(4, StandardCharsets.UTF_8);
             throw new WowoolException("Native Wowool error during '" + op + "': " + errorMsg, exType);
+        }
+    }
+
+    private static byte[] readSizedBuffer(MethodHandle handle, String opName, MemorySegment objPtr, Arena arena,
+            MemorySegment exInfo) {
+        try {
+            MemorySegment sizeSeg = arena.allocate(ValueLayout.JAVA_LONG);
+            MemorySegment jsonBuffer = (MemorySegment) handle.invokeExact(objPtr, sizeSeg, exInfo);
+            checkException(opName, exInfo);
+            if (jsonBuffer == null || jsonBuffer.address() == 0) {
+                return new byte[0];
+            }
+            long size = sizeSeg.get(ValueLayout.JAVA_LONG, 0);
+            if (size <= 0) {
+                return new byte[0];
+            }
+            return jsonBuffer.reinterpret(size).toArray(ValueLayout.JAVA_BYTE);
+        } catch (Throwable t) {
+            throw rethrow(t);
+        }
+    }
+
+    private static String readFilenameBuffer(MethodHandle handle, String opName, MemorySegment objPtr, Arena arena,
+            MemorySegment exInfo) {
+        try {
+            long cap = 4096L;
+            MemorySegment buf = arena.allocate(cap);
+            MemorySegment lenSeg = arena.allocate(ValueLayout.JAVA_LONG);
+            lenSeg.set(ValueLayout.JAVA_LONG, 0, cap);
+
+            int rc = (int) handle.invokeExact(objPtr, buf, lenSeg, exInfo);
+            checkException(opName, exInfo);
+            long needed = lenSeg.get(ValueLayout.JAVA_LONG, 0);
+            if (rc == 0 && needed > cap) {
+                long expanded = needed + 64L;
+                buf = arena.allocate(expanded);
+                lenSeg.set(ValueLayout.JAVA_LONG, 0, expanded);
+                exInfo.fill((byte) 0);
+                int retryRc = (int) handle.invokeExact(objPtr, buf, lenSeg, exInfo);
+                checkException(opName, exInfo);
+                if (retryRc == 0) {
+                    return "";
+                }
+            }
+            return buf.getString(0, StandardCharsets.UTF_8);
+        } catch (Throwable t) {
+            throw rethrow(t);
+        }
+    }
+
+    private static void requireHandle(MethodHandle handle, String symbolName) {
+        if (handle == null) {
+            throw new WowoolException(
+                    "Native symbol '" + symbolName + "' is unavailable in the loaded libwowool binary.");
         }
     }
 
